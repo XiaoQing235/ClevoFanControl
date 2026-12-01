@@ -101,6 +101,7 @@ impl Default for CompatibilityConfig {
                 "(?s)NP5.*SN|SN.*NP5".into(),
                 "^P16 Pro IXA1$".into(),
                 "^P16 Pro IXA1 NP5x_7x_SNx$".into(),
+                "^N960Kx$".into(),
             ],
             dll_path: None,
         }

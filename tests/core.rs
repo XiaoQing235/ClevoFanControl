@@ -225,6 +225,8 @@ fn compatibility_patterns_preserve_existing_models_and_match_any_custom_rule() {
     assert!(!c.matches_machine("SN").unwrap());
     assert!(c.matches_machine("P16 Pro IXA1").unwrap());
     assert!(c.matches_machine("P16 Pro IXA1 NP5x_7x_SNx").unwrap());
+    assert!(c.matches_machine("N960Kx").unwrap());
+    assert!(!c.matches_machine("N960Kx2").unwrap());
     assert!(c.matches_machine("NP5x_6x_7x_SNx").unwrap());
     assert!(!c.matches_machine("P16 Pro IXA2").unwrap());
     assert!(!c.matches_machine("Other P16 Pro IXA1").unwrap());
@@ -238,7 +240,7 @@ fn compatibility_patterns_preserve_existing_models_and_match_any_custom_rule() {
 fn invalid_compatibility_patterns_and_relative_dll_paths_are_rejected() {
     let mut s = Settings::default();
     s.compatibility.model_whitelist.push("[".into());
-    assert!(s.validate().unwrap_err().contains("第 4 条"));
+    assert!(s.validate().unwrap_err().contains("第 5 条"));
     assert!(s.compatibility.matches_machine("NP5 SN").is_err());
     s.compatibility.model_whitelist.clear();
     assert!(s.validate().is_err());
