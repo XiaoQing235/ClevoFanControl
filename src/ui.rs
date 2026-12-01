@@ -143,7 +143,7 @@ enum Action {
     Import,
     Presets,
     Takeover,
-    Force,
+    Force(bool),
     Auto,
     Font,
     Theme,
@@ -246,12 +246,16 @@ fn spin(min: f64, max: f64, val: f64, action: Action, tx: app::Sender<Action>) -
     s.set_callback(move |_| tx.send(action));
     s
 }
-fn check(text: &str, val: bool, action: Action, tx: app::Sender<Action>) -> CheckButton {
+fn checkbox(text: &str, val: bool) -> CheckButton {
     let mut b = CheckButton::default().with_label(text);
     b.set_down_frame(FrameType::DownBox);
     b.set_color(SURFACE);
     b.set_selection_color(ACCENT);
     b.set_value(val);
+    b
+}
+fn check(text: &str, val: bool, action: Action, tx: app::Sender<Action>) -> CheckButton {
+    let mut b = checkbox(text, val);
     b.set_callback(move |_| tx.send(action));
     b
 }
@@ -793,7 +797,8 @@ pub fn run(
     let lin = check("线性插值", settings.global.linear, Action::Edit, tx);
     let soft = check("平滑调速", settings.global.soft_control, Action::Edit, tx);
     let take = check("软件接管", settings.global.take_over, Action::Takeover, tx);
-    let force = check("强制冷却 95%", false, Action::Force, tx);
+    let mut force = checkbox("强制冷却 95%", false);
+    force.set_callback(move |button| tx.send(Action::Force(button.value())));
     row.end();
     root.fixed(&row, 32);
     let mut row = Flex::default().row();
@@ -997,6 +1002,7 @@ pub fn run(
     let mut exit_after_save = false;
     let mut stopped = false;
     let mut last_snapshot: Option<Snapshot> = None;
+    let mut force_request_id = 0;
     let mut startup_hide_pending = settings.start_to_tray && !smoke && load_error.is_none();
     let began = Instant::now();
     let mut last_indices = [usize::MAX; 2];
@@ -1060,7 +1066,6 @@ pub fn run(
                     if let Some(t) = &tray {
                         t.update(tip)
                     }
-                    fields.force.set_value(s.force);
                     {
                         let mut e = editor.borrow_mut();
                         for ch in 0..2 {
@@ -1084,9 +1089,11 @@ pub fn run(
                     }
                     last_snapshot = Some(s);
                 }
-                WorkerEvent::CoolingDone => {
-                    fields.force.set_value(false);
-                    notice.set_label("强制冷却完成，已返回原运行策略。");
+                WorkerEvent::CoolingDone(request_id) => {
+                    if request_id == force_request_id {
+                        fields.force.set_value(false);
+                        notice.set_label("强制冷却完成，已返回原运行策略。");
+                    }
                 }
                 WorkerEvent::Stopped(result) => {
                     if let Err(e) = result {
@@ -1280,8 +1287,16 @@ pub fn run(
                     let _ = worker.tx.send(Command::Takeover(v));
                     notice.set_label("接管开关已生效，曲线编辑仍需保存并应用。");
                 }
-                Action::Force => {
-                    let _ = worker.tx.send(Command::Force(fields.force.value()));
+                Action::Force(enabled) => {
+                    force_request_id += 1;
+                    // A cooling completion may have been handled after this click was queued.
+                    if fields.force.value() != enabled {
+                        fields.force.set_value(enabled);
+                    }
+                    let _ = worker.tx.send(Command::Force {
+                        enabled,
+                        request_id: force_request_id,
+                    });
                 }
                 Action::Auto => {
                     settings.auto_switch = fields.auto.value();

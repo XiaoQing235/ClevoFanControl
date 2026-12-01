@@ -24,7 +24,7 @@ pub enum Command {
     Settings(Settings),
     Select(Option<String>),
     Takeover(bool),
-    Force(bool),
+    Force { enabled: bool, request_id: u64 },
     AutoSwitch(bool),
     Suspend,
     Resume,
@@ -34,7 +34,7 @@ pub enum Command {
 pub enum Event {
     Sample(Option<Sample>),
     Snapshot(Snapshot),
-    CoolingDone,
+    CoolingDone(u64),
     Stopped(std::result::Result<(), String>),
 }
 pub struct Worker {
@@ -91,6 +91,7 @@ fn run(
     let mut cfg = settings.global.clone();
     let mut states = [ChannelState::default(); 2];
     let mut force = false;
+    let mut force_request_id = 0;
     let mut owned = false;
     let mut suspended = false;
     let mut fault = false;
@@ -144,8 +145,12 @@ fn run(
                     fault = false;
                     changed = true;
                 }
-                Command::Force(v) => {
-                    force = v;
+                Command::Force {
+                    enabled,
+                    request_id,
+                } => {
+                    force = enabled;
+                    force_request_id = request_id;
                     fault = false;
                     changed = true;
                 }
@@ -252,7 +257,7 @@ fn run(
                                     )
                                 {
                                     force = false;
-                                    let _ = tx.send(Event::CoolingDone);
+                                    let _ = tx.send(Event::CoolingDone(force_request_id));
                                 }
                                 targets = s
                                     .channels
@@ -542,17 +547,34 @@ mod tests {
         stop(tx, rx, j);
     }
     #[test]
-    fn forced_cooling_overrides_takeover_and_completes_once() {
+    fn forced_cooling_overrides_takeover_and_reports_the_completed_request() {
         let (state, tx, rx, j) = start(Settings::default(), vec![60, 60]);
-        tx.send(Command::Force(true)).unwrap();
-        until(&rx, |_| state.lock().unwrap().duties == vec![95, 95]);
-        state.lock().unwrap().temps = vec![49, 49];
-        until(&rx, |e| matches!(e, Event::CoolingDone));
-        until(
-            &rx,
-            |e| matches!(e,Event::Snapshot(s) if s.mode=="固件自动"),
-        );
+        tx.send(Command::Force {
+            enabled: true,
+            request_id: 1,
+        })
+        .unwrap();
+        until(&rx, |e| matches!(e, Event::Snapshot(s) if s.force));
+        assert_eq!(state.lock().unwrap().duties, vec![95, 95]);
+        tx.send(Command::Force {
+            enabled: false,
+            request_id: 2,
+        })
+        .unwrap();
+        until(&rx, |e| matches!(e, Event::Snapshot(s) if !s.force));
         assert_eq!(state.lock().unwrap().restores, 1);
+        tx.send(Command::Force {
+            enabled: true,
+            request_id: 3,
+        })
+        .unwrap();
+        until(&rx, |e| matches!(e, Event::Snapshot(s) if s.force));
+        state.lock().unwrap().temps = vec![49, 49];
+        until(&rx, |e| matches!(e, Event::CoolingDone(3)));
+        until(&rx, |e| {
+            matches!(e, Event::Snapshot(s) if s.mode == "固件自动")
+                && state.lock().unwrap().restores == 2
+        });
         stop(tx, rx, j);
     }
     #[test]
