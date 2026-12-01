@@ -4,7 +4,7 @@
 
 项目灵感来自 **myfancontrol**，但当前实现与其基本无关：界面、控制逻辑和硬件通信均已重新实现。新版通过已安装的厂商 ACPI 组件与 EC 通信，**不再使用或分发 `NTPortDrvSetup.exe`、`ClevoEcInfo.dll`、`NVGPU_DLL.dll`**，也不提供旧版 GPU 限频功能。
 
-> 本项目由 **gpt-6-astra@medium** 开发。**Use at your own risk.** 风扇控制直接影响散热；请自行确认曲线和设备兼容性。本项目不保证所有 Clevo 机型可用，也不保证异常退出后能够恢复固件自动控制。
+> 本项目由 AI 协助开发。**Use at your own risk.** 风扇控制直接影响散热；请自行确认曲线和设备兼容性。本项目不保证所有 Clevo 机型可用，也不保证异常退出后能够恢复固件自动控制。
 
 ## 语言与技术栈
 
