@@ -3,6 +3,7 @@ name = "clevo-fan-control"
 version = "2.0.0"
 edition = "2024"
 description = "Native x64 Clevo fan controller"
+license = "Apache-2.0"
 
 [dependencies]
 fltk = { version = "=1.5.23", features = ["fltk-bundled"] }

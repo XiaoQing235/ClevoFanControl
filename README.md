@@ -104,7 +104,7 @@ cargo test --locked
 cargo build --locked --release --target x86_64-pc-windows-msvc
 ```
 
-产物位于 `target/x86_64-pc-windows-msvc/release/clevo-fan-control.exe`。GitHub Actions 使用同一组检查；手动发布工作流要求 tag 与 `Cargo.toml` 的版本一致。发布包包含程序、README、第三方声明和许可证目录，不包含厂商 DLL / 驱动。
+产物位于 `target/x86_64-pc-windows-msvc/release/clevo-fan-control.exe`。GitHub Actions 使用同一组检查；手动发布工作流要求 tag 与 `Cargo.toml` 的版本一致。发布包包含程序、README、项目许可证、第三方声明和许可证目录，不包含厂商 DLL / 驱动。
 
 当前自动化测试覆盖曲线与滞回、强冷、第三风扇跟随、故障恢复、外部覆写后的纠正、取消接管、配置校验与导入、历史图和部分界面外观行为。它们使用模拟硬件，不能替代真实硬件验收。
 
@@ -138,4 +138,8 @@ Debug 使用 `asInvoker`，Release 使用 `requireAdministrator`；真实硬件�
 3. [xl-Synapse / MyFanControl](https://github.com/xl-Synapse/MyFanControl)
 4. [百度贴吧原帖](https://tieba.baidu.com/p/5971634018)
 
-沿用的图标位于 `assets/`。旧 MFC 源码及旧二进制已从当前源码树移除，可在 Git branch 'codex/backup-before-rewrite' 中查阅。第三方许可及厂商组件的分发边界见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 和 [licenses/](licenses/)。
+旧 MFC 源码及旧二进制已从当前源码树移除，可在 Git branch 'codex/backup-before-rewrite' 中查阅。
+
+## 许可证
+
+当前项目源码及 `assets/` 中的原创图标采用 [Apache License 2.0](LICENSE)。第三方组件沿用各自的许可证，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 和 [licenses/](licenses/)。

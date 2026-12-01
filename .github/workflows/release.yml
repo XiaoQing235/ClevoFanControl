@@ -118,6 +118,7 @@ jobs:
           $releaseFiles = @(
             '.\target\x86_64-pc-windows-msvc\release\clevo-fan-control.exe'
             '.\README.md'
+            '.\LICENSE'
             '.\THIRD_PARTY_NOTICES.md'
           )
 
