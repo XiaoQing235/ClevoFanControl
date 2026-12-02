@@ -307,7 +307,10 @@ pub(super) fn about(
 ) {
     DialogView::new(
         "关于 ClevoFanControl",
-        "2.0.0 · Windows x64\n自定义风扇曲线，通过原厂 ACPI 接口控制。",
+        concat!(
+            env!("CARGO_PKG_VERSION"),
+            " · Windows x64\n自定义风扇曲线，通过原厂 ACPI 接口控制。"
+        ),
         Some(details),
         &["关闭"],
     )
@@ -317,7 +320,10 @@ pub(super) fn about(
 pub(super) fn capture_preview(details: &str) {
     let mut view = DialogView::new(
         "关于 ClevoFanControl",
-        "2.0.0 · Windows x64\n自定义风扇曲线，通过原厂 ACPI 接口控制。",
+        concat!(
+            env!("CARGO_PKG_VERSION"),
+            " · Windows x64\n自定义风扇曲线，通过原厂 ACPI 接口控制。"
+        ),
         Some(details),
         &["关闭"],
     );
