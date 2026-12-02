@@ -1,5 +1,6 @@
 mod dialogs;
 mod history;
+mod placement;
 // Hallmark: charcoal channel panels with continuous telemetry and fixed action bars.
 use clevo_fan_control::{
     config::{self, ControlConfig, Point, Preset, Settings, Theme},
@@ -854,20 +855,17 @@ pub fn run(
         dirty: false,
         target: None,
     }));
-    let (_, _, work_width, work_height) = app::screen_work_area(0);
-    let minimum_width = 980;
-    let minimum_height = 630;
-    let fit = |w: i32, h: i32| {
-        (
-            w.min(work_width - 16).max(minimum_width),
-            h.min(work_height - 44).max(minimum_height),
-        )
-    };
-    let (width, height) = fit(1080, 850);
+    let placement_path = path.with_file_name(placement::FILE_NAME);
+    let mut saved_placement = (!smoke)
+        .then(|| placement::Placement::load(&placement_path))
+        .flatten();
+    let mut window_placement =
+        placement::Placement::for_startup(saved_placement, settings.font_size);
+    let mut placement_changed_at = None;
     let mut win = Window::default()
-        .with_size(width, height)
-        .with_label("ClevoFanControl · x64")
-        .center_screen();
+        .with_size(window_placement.width, window_placement.height)
+        .with_pos(window_placement.x, window_placement.y)
+        .with_label("ClevoFanControl · x64");
     if let Ok(icon) = fltk::image::PngImage::from_data(include_bytes!("../assets/Fan.png")) {
         win.set_icon(Some(icon));
     }
@@ -1064,7 +1062,7 @@ pub fn run(
         };
         workspace.resize(x, y - s.yposition(), width, h.max(minimum));
     });
-    win.size_range(minimum_width, minimum_height, 0, 0);
+    win.size_range(placement::MIN_WIDTH, placement::MIN_HEIGHT, 0, 0);
     win.set_callback(move |_| tx.send(Action::Close));
     let mut settings_window = Window::default()
         .with_size(780, 720)
@@ -1216,11 +1214,17 @@ pub fn run(
         t.set_text_size(text_size);
         d.set_text_size(text_size);
     }
-    if settings.font_size > 12 {
-        let (width, height) = fit(1200, 940);
-        win.resize(win.x(), win.y(), width, height);
-    }
+    win.set_screen_num(app::screen_num_inside((
+        window_placement.x,
+        window_placement.y,
+        window_placement.width,
+        window_placement.height,
+    )));
+    win.force_position(true);
     win.show();
+    if window_placement.maximized {
+        win.maximize();
+    }
     platform::set_window_dark(win.raw_handle() as _, DARK.get().unwrap_or(false));
     let (ntx, nrx) = mpsc::channel();
     let tray = match Tray::start(ntx, worker.tx.clone()) {
@@ -1247,6 +1251,22 @@ pub fn run(
     while !stopped {
         app::wait_for(0.05).ok();
         refresh_system_appearance();
+        if !smoke {
+            let current = window_placement.observe(&win);
+            if current != window_placement {
+                window_placement = current;
+                placement_changed_at = Some(Instant::now());
+            }
+            if placement_changed_at.is_some_and(|at| at.elapsed() >= Duration::from_millis(500)) {
+                placement_changed_at = None;
+                if saved_placement != Some(window_placement) {
+                    match window_placement.save(&placement_path) {
+                        Ok(()) => saved_placement = Some(window_placement),
+                        Err(e) => notice.set_label(&format!("未能保存窗口位置：{e}")),
+                    }
+                }
+            }
+        }
         while let Ok(e) = nrx.try_recv() {
             match e {
                 NativeEvent::Show => {
@@ -1479,8 +1499,8 @@ pub fn run(
                         d.set_text_size(size * 4 / 3);
                     }
                     if size > 12 {
-                        let (width, height) = fit(1200, 940);
-                        win.resize(win.x(), win.y(), width, height);
+                        let layout = placement::Placement::for_startup(None, size);
+                        win.resize(win.x(), win.y(), layout.width, layout.height);
                     }
                     win.redraw();
                 }
@@ -1866,6 +1886,9 @@ pub fn run(
         }
     }
     worker.join();
+    if !smoke && saved_placement != Some(window_placement) {
+        let _ = window_placement.save(&placement_path);
+    }
     drop(tray);
     settings_window.hide();
     win.hide();

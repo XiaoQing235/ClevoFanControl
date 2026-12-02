@@ -27,6 +27,7 @@ docs/
 # Rust build and local configuration
 /target/
 /ClevoFanControl.x64.json
+/ClevoFanControl.window.json
 /ClevoFanControl.json
 /ClevoFanControl.presets.json
 *.json.tmp
