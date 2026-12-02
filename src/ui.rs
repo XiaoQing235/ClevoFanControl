@@ -12,7 +12,7 @@ use fltk::{
     browser::HoldBrowser,
     button::{Button, CheckButton},
     dialog, draw,
-    enums::{Align, Color, Event, Font, FrameType, Key, Shortcut},
+    enums::{Align, Color, Event, Font, FrameType, Key, LabelType, Shortcut},
     frame::Frame,
     group::{Flex, Group, Scroll, ScrollType},
     input::Input,
@@ -252,10 +252,30 @@ fn chart_heading(title: &str, detail: &str) -> Flex {
     row
 }
 fn status_tag(text: &str) -> Frame {
-    let mut tag = label(text);
-    tag.set_frame(FrameType::ThinUpBox);
-    tag.set_color(PAPER);
-    tag.set_align(Align::Left | Align::Inside | Align::Clip);
+    let mut tag = Frame::default().with_label(text);
+    tag.set_label_type(LabelType::None);
+    tag.set_frame(FrameType::FlatBox);
+    tag.set_color(SURFACE);
+    tag.draw(|w| {
+        let text = w.label();
+        draw::set_font(w.label_font(), w.label_size());
+        let (text_width, text_height) = draw::measure(&text, false);
+        let width = (text_width + 14).min(w.w());
+        let height = (text_height + 4).min(w.h());
+        let x = w.x();
+        let y = w.y() + (w.h() - height) / 2;
+        draw::set_draw_color(PAPER);
+        draw::draw_rounded_rectf(x, y, width, height, 4);
+        draw::set_draw_color(INK);
+        draw::draw_text2(
+            &text,
+            x + 7,
+            y,
+            width - 14,
+            height,
+            Align::Left | Align::Inside | Align::Clip,
+        );
+    });
     tag
 }
 fn style_profile_choice(choice: &mut Choice) {
@@ -307,6 +327,10 @@ fn style_profile_choice(choice: &mut Choice) {
 }
 fn metric(caption: &str, unit: &'static str, color: Color, divider: bool) -> Frame {
     let mut frame = Frame::default().with_label("—");
+    // FLTK draws the base box before the callback. Keep its background and draw the text once.
+    frame.set_label_type(LabelType::None);
+    frame.set_frame(FrameType::FlatBox);
+    frame.set_color(PAPER);
     let caption = caption.to_owned();
     frame.draw(move |w| {
         if divider {
@@ -1281,10 +1305,12 @@ pub fn run(
                     if running.label() != running_name {
                         running.set_label(&running_name);
                         running.set_tooltip(&running_name);
+                        running.redraw();
                     }
                     let mode_label = format!("{}{}", if demo { "模拟 · " } else { "" }, s.mode);
                     if mode.label() != mode_label {
                         mode.set_label(&mode_label);
+                        mode.redraw();
                     }
                     if let Some(e) = &s.error {
                         notice.set_label(e)
@@ -2095,6 +2121,10 @@ mod tests {
     #[test]
     fn existing_widgets_follow_palette_and_font_changes() {
         let _app = app::App::default();
+        let mut reading = metric("温度", "°C", history::TEMP, false);
+        reading.set_label("56");
+        assert_eq!(reading.label(), "56");
+        assert_eq!(reading.label_type(), LabelType::None);
         let mut widget = Frame::default();
         widget.set_color(SURFACE);
         widget.set_label_color(INK);
