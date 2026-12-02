@@ -1,7 +1,6 @@
 mod dialogs;
 mod history;
-// Hallmark · pre-emit critique: P4 H4 E4 S5 R5 V4.
-// Hallmark:  Cobalt workbench, system or installed UI font. P4 H4 E4 S5 R5 V4.
+// Hallmark: charcoal dual-channel workbench, system UI font and monospace readings.
 use clevo_fan_control::{
     config::{self, ControlConfig, Point, Preset, Settings, Theme},
     control::linear,
@@ -17,7 +16,7 @@ use fltk::{
     frame::Frame,
     group::{Flex, Group, Scroll, ScrollType},
     input::Input,
-    menu::Choice,
+    menu::{Choice, MenuButton, MenuFlag},
     misc::Spinner,
     prelude::*,
     window::Window,
@@ -36,6 +35,8 @@ const INK: Color = Color::from_rgbi(18);
 const MUTED: Color = Color::from_rgbi(19);
 const GRID: Color = Color::from_rgbi(20);
 const ACCENT: Color = Color::from_rgbi(21);
+const BORDER: Color = Color::from_rgbi(25);
+const DRAFT: Color = Color::from_rgbi(26);
 thread_local! {
     static LAST_APPEARANCE_CHECK: Cell<Option<Instant>> = const { Cell::new(None) };
     static UI_TEXT_SIZE: Cell<i32> = const { Cell::new(13) };
@@ -69,7 +70,7 @@ fn apply_theme(theme: Theme) {
         return;
     }
     let colors = if dark {
-        [0x181c23, 0x242b35, 0xe9eef5, 0xafbdce, 0x394555, 0x78a7ff]
+        [0x202020, 0x272727, 0xe9e9e9, 0xb2b2b2, 0x343434, 0xaec4e2]
     } else {
         [0xf4f6f8, 0xffffff, 0x202a38, 0x566476, 0xdce2e9, 0x245edb]
     };
@@ -85,6 +86,14 @@ fn apply_theme(theme: Theme) {
         app::set_color(Color::by_index(16 + index as u8), r, g, b);
     }
     history::colors(dark);
+    for (color, hex) in if dark {
+        [(BORDER, 0x434343), (DRAFT, 0xc2abdf)]
+    } else {
+        [(BORDER, 0xc9d2dd), (DRAFT, 0x694497)]
+    } {
+        let (r, g, b) = rgb(hex);
+        app::set_color(color, r, g, b);
+    }
     let (r, g, b) = ACCENT.to_rgb();
     app::set_color(Color::Selection, r, g, b);
     if let Some(windows) = app::windows() {
@@ -188,9 +197,11 @@ fn label(text: &str) -> Frame {
     f
 }
 fn control_frame(x: i32, y: i32, w: i32, h: i32, color: Color) {
-    draw::draw_rect_fill(x, y, w, h, color);
-    draw::set_draw_color(GRID);
-    draw::draw_rect(x, y, w, h);
+    let radius = 4.min(w.min(h) / 2);
+    draw::set_draw_color(color);
+    draw::draw_rounded_rectf(x, y, w, h, radius);
+    draw::set_draw_color(BORDER);
+    draw::draw_rounded_rect(x, y, w, h, radius);
 }
 fn install_control_style() {
     for frame in [
@@ -228,6 +239,59 @@ fn section(text: &str) -> Frame {
     f.set_label_font(Font::HelveticaBold);
     f.set_label_color(MUTED);
     f
+}
+fn chart_heading(title: &str, detail: &str) -> Flex {
+    let mut row = Flex::default().row();
+    let mut title = section(title);
+    title.set_label_color(INK);
+    let mut detail = label(detail);
+    detail.set_align(Align::Right | Align::Inside);
+    detail.set_label_color(MUTED);
+    row.end();
+    row.fixed(&detail, 220);
+    row
+}
+fn metric(caption: &str, unit: &'static str, color: Color) -> Frame {
+    let mut frame = Frame::default().with_label("—");
+    let caption = caption.to_owned();
+    frame.draw(move |w| {
+        control_frame(w.x(), w.y(), w.w(), w.h(), SURFACE);
+        let size = UI_TEXT_SIZE.get().clamp(11, 16);
+        draw::set_font(Font::Helvetica, size);
+        draw::set_draw_color(MUTED);
+        draw::draw_text2(
+            &caption,
+            w.x() + 10,
+            w.y() + 6,
+            w.w() - 20,
+            size + 4,
+            Align::Left | Align::Inside,
+        );
+        let value = w.label();
+        let y = w.y() + 8 + size;
+        draw::set_font(Font::CourierBold, size + 6);
+        let value_width = draw::measure(&value, false).0;
+        draw::set_draw_color(color);
+        draw::draw_text2(
+            &value,
+            w.x() + 10,
+            y,
+            w.w() - 20,
+            size + 12,
+            Align::Left | Align::Inside,
+        );
+        draw::set_font(Font::Helvetica, size - 1);
+        draw::set_draw_color(MUTED);
+        draw::draw_text2(
+            unit,
+            w.x() + 14 + value_width,
+            y + 3,
+            (w.w() - 22 - value_width).max(1),
+            size + 12,
+            Align::Left | Align::Inside,
+        );
+    });
+    frame
 }
 fn button(text: &str, action: Action, tx: app::Sender<Action>) -> Button {
     let mut b = Button::default().with_label(text);
@@ -282,9 +346,7 @@ fn hover_box(w: &Frame, x: i32, y: i32, text: &str) {
     .max(w.x());
     let y = (y - height - 10).clamp(w.y(), (w.y() + w.h() - height).max(w.y()));
     draw::push_clip(w.x(), w.y(), w.w(), w.h());
-    draw::draw_rect_fill(x, y, width, height, PAPER);
-    draw::set_draw_color(MUTED);
-    draw::draw_rect(x, y, width, height);
+    control_frame(x, y, width, height, SURFACE);
     draw::set_draw_color(INK);
     draw::draw_text2(text, x + 8, y + 6, tw, th, Align::Left | Align::Inside);
     draw::pop_clip();
@@ -297,11 +359,14 @@ fn canvas(ch: usize, editor: Rc<RefCell<Editor>>) -> Frame {
     let draw_hover = hover.clone();
     let e = editor.clone();
     f.draw(move |w| {
-        draw::draw_rect_fill(w.x(), w.y(), w.w(), w.h(), SURFACE);
+        control_frame(w.x(), w.y(), w.w(), w.h(), SURFACE);
         let l = w.x() + 45;
         let t = w.y() + 20;
         let width = w.w() - 65;
         let height = w.h() - 52;
+        if width <= 0 || height <= 0 {
+            return;
+        }
         let px = |v: i32| l + (v - 30) * width / 70;
         let py = |v: i32| t + height - v * height / 100;
         draw::set_font(Font::Helvetica, UI_TEXT_SIZE.get().clamp(12, 16));
@@ -333,18 +398,24 @@ fn canvas(ch: usize, editor: Rc<RefCell<Editor>>) -> Frame {
         }
         let e = e.borrow();
         if let Some(temp) = e.temps[ch] {
-            draw::set_draw_color(MUTED);
+            let x = px(temp.clamp(30, 100));
+            draw::set_draw_color(history::TEMP);
             draw::set_line_style(draw::LineStyle::Dash, 1);
-            draw::draw_line(
-                px(temp.clamp(30, 100)),
-                t,
-                px(temp.clamp(30, 100)),
-                t + height,
-            );
+            draw::draw_line(x, t, x, t + height);
             draw::set_line_style(draw::LineStyle::Solid, 0);
+            let caption = format!("{temp} °C");
+            let caption_width = draw::measure(&caption, false).0.min(width);
+            draw::draw_text2(
+                &caption,
+                (x - caption_width / 2).clamp(l, l + width - caption_width),
+                w.y() + 1,
+                caption_width,
+                17,
+                Align::Center,
+            );
         }
         let points = e.curve(ch);
-        draw::set_draw_color(ACCENT);
+        draw::set_draw_color(DRAFT);
         draw::set_line_style(draw::LineStyle::Solid, 2);
         draw::draw_line(
             px(30),
@@ -379,15 +450,14 @@ fn canvas(ch: usize, editor: Rc<RefCell<Editor>>) -> Frame {
         draw::draw_line(px(last.temperature), py(last.duty), px(100), py(last.duty));
         draw::set_line_style(draw::LineStyle::Solid, 0);
         for (i, p) in points.iter().enumerate() {
-            let r = if e.selection[ch] == i { 6 } else { 4 };
-            draw::draw_pie(
-                px(p.temperature) - r,
-                py(p.duty) - r,
-                2 * r,
-                2 * r,
-                0.,
-                360.,
-            );
+            let (x, y) = (px(p.temperature), py(p.duty));
+            let r = if e.selection[ch] == i { 6 } else { 3 };
+            draw::set_draw_color(DRAFT);
+            draw::draw_pie(x - r, y - r, 2 * r, 2 * r, 0., 360.);
+            if e.selection[ch] == i {
+                draw::set_draw_color(SURFACE);
+                draw::draw_pie(x - 3, y - 3, 6, 6, 0., 360.);
+            }
         }
         if w.has_focus() {
             draw::set_draw_color(ACCENT);
@@ -404,7 +474,7 @@ fn canvas(ch: usize, editor: Rc<RefCell<Editor>>) -> Frame {
                     w,
                     mx,
                     my,
-                    &format!("Node #{}\n{} °C\n{} %", i + 1, p.temperature, p.duty),
+                    &format!("节点 {}\n{} °C\n{} %", i + 1, p.temperature, p.duty),
                 );
             }
         }
@@ -544,7 +614,6 @@ struct Fields {
     linear: CheckButton,
     soft: CheckButton,
     take: CheckButton,
-    force: CheckButton,
     auto: CheckButton,
     autorun: CheckButton,
     close: CheckButton,
@@ -684,96 +753,124 @@ pub fn run(
     }
     win.set_color(PAPER);
     let mut scroll = Scroll::default_fill();
-    scroll.set_type(ScrollType::VerticalAlways);
-    let mut root = Flex::default().with_size(win.w() - 20, 820).column();
-    root.set_margin(24);
-    root.set_pad(12);
-    let mut header = Flex::default().row();
-    let mut title = label("ClevoFanControl");
-    title.set_label_font(Font::HelveticaBold);
+    scroll.set_type(ScrollType::Vertical);
+    let mut root = Flex::default().with_size(win.w(), win.h()).column();
+    root.set_margin(14);
+    root.set_pad(8);
+
+    let mut top = Flex::default().row();
+    top.set_pad(8);
+    let running_caption = section("运行配置");
+    top.fixed(&running_caption, 88);
+    let mut running = label("—");
+    running.set_align(Align::Left | Align::Inside | Align::Clip);
+    let editing_caption = section("编辑配置");
+    top.fixed(&editing_caption, 88);
+    let mut choice = Choice::default();
+    top.fixed(&choice, 160);
+    let manager = button("管理预设", Action::Presets, tx);
+    top.fixed(&manager, 94);
+    let mut draft_status = label("");
+    draft_status.set_label_color(DRAFT);
+    top.fixed(&draft_status, 112);
+    let settings_button = button("设置", Action::Settings, tx);
+    top.fixed(&settings_button, 58);
+    let about = button("关于", Action::About, tx);
+    top.fixed(&about, 58);
+    top.end();
+    root.fixed(&top, 30);
+
+    let mut status = Flex::default().row();
+    status.set_pad(8);
+    let state_caption = section("接管状态");
+    status.fixed(&state_caption, 88);
     let mut mode = label(if demo {
-        "演示模式"
+        "模拟 · 正在启动…"
     } else {
         "正在连接硬件…"
     });
-    header.fixed(&mode, 270);
-    let settings_button = button("设置", Action::Settings, tx);
-    header.fixed(&settings_button, 70);
-    let about = button("关于", Action::About, tx);
-    header.fixed(&about, 60);
-    header.end();
-    root.fixed(&header, 32);
-    let mut top = Flex::default().row();
-    top.set_pad(10);
-    label("编辑配置");
-    let mut choice = Choice::default();
-    top.fixed(&choice, 240);
-    let manager = button("管理预设", Action::Presets, tx);
-    top.fixed(&manager, 120);
     let auto = check("自动匹配进程", settings.auto_switch, Action::Auto, tx);
-    top.fixed(&auto, 170);
-    let mut running = label("运行：Global");
-    top.end();
-    root.fixed(&top, 36);
-    let mut status = Flex::default().row();
-    status.set_pad(24);
-    let mut cpu = label("CPU    -- °C    -- %    -- RPM");
-    let mut gpu = label("GPU    -- °C    -- %    -- RPM");
+    status.fixed(&auto, 134);
     status.end();
-    root.fixed(&status, 52);
+    root.fixed(&status, 25);
+
     let history = Rc::new(RefCell::new(history::History::new(settings.history_points)));
     let mut history_canvases = vec![];
     let mut graphs = Flex::default().row();
-    graphs.set_pad(20);
+    graphs.set_pad(14);
     let mut canvases = vec![];
+    let mut readings = vec![];
     let mut numbers = vec![];
-    for ch in 0..2 {
+    for (ch, name) in ["CPU", "GPU"].into_iter().enumerate() {
         let mut col = Flex::default().column();
-        col.set_pad(8);
-        let heading = label(if ch == 0 {
-            "CPU  /  温度 °C → 占空比 %"
-        } else {
-            "GPU  /  温度 °C → 占空比 %"
-        });
-        col.fixed(&heading, 25);
+        col.set_pad(6);
+        let heading = chart_heading(name, "");
+        col.fixed(&heading, 23);
+
+        let mut row = Flex::default().row();
+        row.set_pad(6);
+        let metrics = [
+            metric("温度", "°C", history::TEMP),
+            metric("实际占空比", "%", history::DUTY),
+            metric("实际转速", "RPM", history::RPM),
+            metric("目标占空比", "%", DRAFT),
+        ];
+        let mut target = metrics[3].clone();
+        target.set_tooltip("由当前运行配置计算（曲线编辑区显示草稿）");
+        readings.push(metrics);
+        row.end();
+        col.fixed(&row, 58);
+
+        let heading = chart_heading("风扇曲线", "可编辑  ·  温度 °C → 占空比 %");
+        col.fixed(&heading, 24);
         canvases.push(canvas(ch, editor.clone()));
         let mut row = Flex::default().row();
         row.set_pad(5);
         let mut n = spin(1., 16., 1., Action::Numeric(ch), tx);
         n.set_tooltip("选中节点编号");
-        row.fixed(&n, 65);
         let mut temp = spin(30., 100., 45., Action::Numeric(ch), tx);
         temp.set_tooltip("节点温度（°C）");
         let mut duty = spin(0., 100., 40., Action::Numeric(ch), tx);
         duty.set_tooltip("节点占空比（%）");
         let add = button("添加", Action::Node(ch, 1), tx);
-        row.fixed(&add, 56);
+        row.fixed(&add, 52);
         let del = button("删除", Action::Node(ch, -1), tx);
-        row.fixed(&del, 56);
+        row.fixed(&del, 52);
         let reset = button("重置曲线", Action::Node(ch, 0), tx);
-        row.fixed(&reset, 95);
+        row.fixed(&reset, 94);
         row.end();
-        col.fixed(&row, 32);
+        col.fixed(&row, 29);
         numbers.push((n, temp, duty));
-        let caption = section(if ch == 0 {
-            "CPU · 实时历史"
-        } else {
-            "GPU · 实时历史"
-        });
-        col.fixed(&caption, 22);
-        history_canvases.push(history::chart(ch, history.clone()));
+
+        let mut row = Flex::default().row();
+        row.set_pad(5);
+        for text in ["节点", "温度 °C", "占空比 %"] {
+            let mut caption = label(text);
+            caption.set_label_color(MUTED);
+        }
+        let space = Frame::default();
+        row.fixed(&space, 208);
+        row.end();
+        col.fixed(&row, 20);
+
+        let caption = chart_heading("采样历史", "只读");
+        col.fixed(&caption, 24);
+        let chart = history::chart(ch, history.clone());
+        col.fixed(&chart, 160);
+        history_canvases.push(chart);
         col.end();
     }
     graphs.end();
-    let hint = label(
-        "选择节点后可输入编号 / 温度 / 占空比。拖动编辑，双击插入，方向键微调，Shift ×5，Delete 删除。",
-    );
-    root.fixed(&hint, 24);
+    let mut hint = label("拖动节点 · 双击插入 · 方向键微调 · Shift ×5 · Delete 删除");
+    hint.set_label_color(MUTED);
+    root.fixed(&hint, 22);
+
+    let mut controls = Flex::default().row();
+    controls.set_pad(8);
     let heading = section("控制设置");
-    root.fixed(&heading, 22);
-    let mut row = Flex::default().row();
-    row.set_pad(10);
-    label("温度滞回（°C）");
+    controls.fixed(&heading, 90);
+    let caption = label("温度滞回（°C）");
+    controls.fixed(&caption, 138);
     let transition = spin(
         0.,
         10.,
@@ -781,8 +878,9 @@ pub fn run(
         Action::Edit,
         tx,
     );
-    row.fixed(&transition, 80);
-    label("冷却至低于（°C）");
+    controls.fixed(&transition, 63);
+    let caption = label("冷却至低于（°C）");
+    controls.fixed(&caption, 156);
     let threshold = spin(
         0.,
         100.,
@@ -790,45 +888,67 @@ pub fn run(
         Action::Edit,
         tx,
     );
-    row.fixed(&threshold, 80);
-    row.end();
-    root.fixed(&row, 34);
-    let row = Flex::default().row();
+    controls.fixed(&threshold, 65);
     let lin = check("线性插值", settings.global.linear, Action::Edit, tx);
     let soft = check("平滑调速", settings.global.soft_control, Action::Edit, tx);
     let take = check("软件接管", settings.global.take_over, Action::Takeover, tx);
-    let mut force = checkbox("强制冷却 95%", false);
-    force.set_callback(move |button| tx.send(Action::Force(button.value())));
-    row.end();
-    root.fixed(&row, 32);
-    let mut row = Flex::default().row();
-    row.set_pad(10);
+    controls.end();
+    root.fixed(&controls, 30);
+
+    let mut actions = Flex::default().row();
+    actions.set_pad(8);
+    let force_active = Rc::new(Cell::new(false));
+    let mut force = Button::default().with_label("强制冷却 95%");
+    style_button(&mut force, false);
+    force.set_label_color(history::TEMP);
+    let requested = force_active.clone();
+    force.set_callback(move |_| {
+        let enabled = !requested.get();
+        requested.set(enabled);
+        tx.send(Action::Force(enabled));
+    });
+    actions.fixed(&force, 152);
+    let mut one_shot = label("一次性操作");
+    one_shot.set_label_color(MUTED);
+    actions.fixed(&one_shot, 108);
+    let mut notice = label(load_error.as_deref().unwrap_or(""));
+    notice.set_align(Align::Left | Align::Inside | Align::Wrap | Align::Clip);
+    let mut more = MenuButton::default().with_label("更多");
+    more.set_frame(FrameType::UpBox);
+    more.set_color(SURFACE);
+    more.set_label_color(INK);
+    for (text, action) in [
+        ("重新加载", Action::Load),
+        ("恢复全局", Action::Global),
+        ("导入旧配置", Action::Import),
+        ("重试连接", Action::Retry),
+        ("退出", Action::Exit),
+    ] {
+        more.add(text, Shortcut::None, MenuFlag::Normal, move |_| {
+            tx.send(action)
+        });
+    }
+    actions.fixed(&more, 78);
     let mut save = button("保存并应用", Action::Save, tx);
     style_button(&mut save, true);
-    button("重新加载", Action::Load, tx);
-    button("恢复全局", Action::Global, tx);
-    button("导入旧配置", Action::Import, tx);
-    button("重试连接", Action::Retry, tx);
-    button("退出", Action::Exit, tx);
-    row.end();
-    root.fixed(&row, 38);
-    let mut notice = label(
-        load_error
-            .as_deref()
-            .unwrap_or("编辑后点击保存并应用；强制冷却是一次性操作。"),
-    );
-    notice.set_align(Align::Left | Align::Inside | Align::Wrap);
-    root.fixed(&notice, 48);
+    actions.fixed(&save, 134);
+    actions.end();
+    root.fixed(&actions, 36);
     root.end();
     scroll.end();
     win.end();
     win.resizable(&scroll);
     let mut content = root.clone();
     scroll.resize_callback(move |s, x, y, w, h| {
-        let minimum = if UI_TEXT_SIZE.get() > 16 { 920 } else { 820 };
-        content.resize(x, y - s.yposition(), w - 20, h.max(minimum));
+        let minimum = if UI_TEXT_SIZE.get() > 16 { 790 } else { 700 };
+        let width = if h < minimum {
+            w - app::scrollbar_size()
+        } else {
+            w
+        };
+        content.resize(x, y - s.yposition(), width, h.max(minimum));
     });
-    win.size_range(980, 780, 0, 0);
+    win.size_range(980, 720, 0, 0);
     win.set_callback(move |_| tx.send(Action::Close));
     let mut settings_window = Window::default()
         .with_size(780, 720)
@@ -940,7 +1060,6 @@ pub fn run(
         linear: lin,
         soft,
         take,
-        force,
         auto,
         autorun,
         close,
@@ -975,6 +1094,7 @@ pub fn run(
     let text_size = settings.font_size * 4 / 3;
     fields.text_size(text_size);
     choice.set_text_size(text_size);
+    more.set_text_size(text_size);
     for (n, t, d) in &mut numbers {
         n.set_text_size(text_size);
         t.set_text_size(text_size);
@@ -1027,16 +1147,22 @@ pub fn run(
             match event {
                 WorkerEvent::Sample(sample) => {
                     history.borrow_mut().push(sample);
-                    for canvas in &mut history_canvases {
-                        canvas.redraw();
+                    if win.shown() {
+                        for chart in &mut history_canvases {
+                            chart.redraw();
+                        }
                     }
                 }
                 WorkerEvent::Snapshot(s) => {
-                    running.set_label(&format!(
-                        "运行：{}",
-                        s.active.as_deref().unwrap_or("Global")
-                    ));
-                    mode.set_label(&format!("{}{}", if demo { "模拟 · " } else { "" }, s.mode));
+                    let running_name = s.active.as_deref().unwrap_or("Global");
+                    if running.label() != running_name {
+                        running.set_label(running_name);
+                        running.set_tooltip(running_name);
+                    }
+                    let mode_label = format!("{}{}", if demo { "模拟 · " } else { "" }, s.mode);
+                    if mode.label() != mode_label {
+                        mode.set_label(&mode_label);
+                    }
                     if let Some(e) = &s.error {
                         notice.set_label(e)
                     }
@@ -1055,8 +1181,22 @@ pub fn run(
                             format!("{name}   -- °C    -- %    -- RPM")
                         }
                     };
-                    cpu.set_label(&display(0));
-                    gpu.set_label(&display(1));
+                    for (ch, metrics) in readings.iter_mut().enumerate() {
+                        let reading = s.sample.as_ref().and_then(|sample| sample.channels.get(ch));
+                        let values = [
+                            reading.map(|r| r.temperature.to_string()),
+                            reading.map(|r| r.duty.to_string()),
+                            reading.and_then(|r| r.rpm.map(|v| v.to_string())),
+                            reading.and_then(|_| s.targets.get(ch).map(ToString::to_string)),
+                        ];
+                        for (metric, value) in metrics.iter_mut().zip(values) {
+                            let value = value.as_deref().unwrap_or("—");
+                            if metric.label() != value {
+                                metric.set_label(value);
+                                metric.redraw();
+                            }
+                        }
+                    }
                     let tip = format!(
                         "ClevoFanControl · {}\n{}\n{}",
                         s.mode,
@@ -1077,7 +1217,7 @@ pub fn run(
                         }
                     }
                     if win.shown() {
-                        for c in canvases.iter_mut().chain(history_canvases.iter_mut()) {
+                        for c in &mut canvases {
                             c.redraw();
                         }
                     }
@@ -1091,7 +1231,8 @@ pub fn run(
                 }
                 WorkerEvent::CoolingDone(request_id) => {
                     if request_id == force_request_id {
-                        fields.force.set_value(false);
+                        force_active.set(false);
+                        force.set_label("强制冷却 95%");
                         notice.set_label("强制冷却完成，已返回原运行策略。");
                     }
                 }
@@ -1198,6 +1339,9 @@ pub fn run(
                     let mut e = editor.borrow_mut();
                     fields.read(&mut e);
                     e.dirty = true;
+                    for canvas in &mut canvases {
+                        canvas.redraw();
+                    }
                 }
                 Action::Family => {
                     apply_family(fields.selected_family());
@@ -1213,6 +1357,7 @@ pub fn run(
                     apply_font(&mut settings_root.as_group().unwrap(), size * 4 / 3);
                     fields.text_size(size * 4 / 3);
                     choice.set_text_size(size * 4 / 3);
+                    more.set_text_size(size * 4 / 3);
                     for (n, t, d) in &mut numbers {
                         n.set_text_size(size * 4 / 3);
                         t.set_text_size(size * 4 / 3);
@@ -1244,6 +1389,7 @@ pub fn run(
                         }
                     }
                     last_indices[ch] = usize::MAX;
+                    canvases[ch].redraw();
                 }
                 Action::Node(ch, op) => {
                     let mut e = editor.borrow_mut();
@@ -1279,6 +1425,7 @@ pub fn run(
                         }
                     }
                     last_indices[ch] = usize::MAX;
+                    canvases[ch].redraw();
                 }
                 Action::Takeover => {
                     let v = fields.take.value();
@@ -1290,9 +1437,12 @@ pub fn run(
                 Action::Force(enabled) => {
                     force_request_id += 1;
                     // A cooling completion may have been handled after this click was queued.
-                    if fields.force.value() != enabled {
-                        fields.force.set_value(enabled);
-                    }
+                    force_active.set(enabled);
+                    force.set_label(if enabled {
+                        "取消强制冷却"
+                    } else {
+                        "强制冷却 95%"
+                    });
                     let _ = worker.tx.send(Command::Force {
                         enabled,
                         request_id: force_request_id,
@@ -1577,16 +1727,12 @@ pub fn run(
         }
         {
             let e = editor.borrow();
-            let title = format!(
-                "ClevoFanControl · {}{}{}",
-                e.target.as_deref().unwrap_or("Global"),
-                if e.dirty || store_dirty || fields.appearance_dirty(&settings) {
-                    " *"
-                } else {
-                    ""
-                },
-                if demo { " · 演示" } else { "" }
-            );
+            let dirty = e.dirty || store_dirty || fields.appearance_dirty(&settings);
+            let draft_label = if dirty { "草稿未应用" } else { "" };
+            if draft_status.label() != draft_label {
+                draft_status.set_label(draft_label);
+            }
+            let title = format!("ClevoFanControl{}", if demo { " · 演示" } else { "" });
             if win.label() != title {
                 win.set_label(&title);
             }
@@ -1807,8 +1953,8 @@ mod tests {
         assert_eq!(widget.color().to_rgb(), (255, 255, 255));
         assert_eq!(widget.label_color().to_rgb(), (32, 42, 56));
         apply_theme(Theme::Dark);
-        assert_eq!(widget.color().to_rgb(), (36, 43, 53));
-        assert_eq!(widget.label_color().to_rgb(), (233, 238, 245));
+        assert_eq!(widget.color().to_rgb(), (39, 39, 39));
+        assert_eq!(widget.label_color().to_rgb(), (233, 233, 233));
         apply_theme(Theme::Light);
         assert_eq!(widget.color().to_rgb(), (255, 255, 255));
         apply_theme(Theme::System);

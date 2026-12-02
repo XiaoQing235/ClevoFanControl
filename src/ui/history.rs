@@ -2,9 +2,9 @@
 use super::*;
 use clevo_fan_control::hardware::{Reading, Sample};
 use std::collections::VecDeque;
-const TEMP: Color = Color::from_rgbi(22);
-const RPM: Color = Color::from_rgbi(23);
-const DUTY: Color = Color::from_rgbi(24);
+pub(super) const TEMP: Color = Color::from_rgbi(22);
+pub(super) const RPM: Color = Color::from_rgbi(23);
+pub(super) const DUTY: Color = Color::from_rgbi(24);
 pub(super) struct History {
     points: VecDeque<Option<Sample>>,
     capacity: usize,
@@ -60,7 +60,7 @@ fn sample_index(x: i32, length: usize, capacity: usize, left: i32, width: i32) -
 }
 pub(super) fn colors(dark: bool) {
     let values = if dark {
-        [0xffbc70, 0x78a7ff, 0x67d9ac]
+        [0xf0ad76, 0x85b2ee, 0x79d1aa]
     } else {
         [0xa34e00, 0x245edb, 0x007b54]
     };
@@ -75,7 +75,7 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
     let draw_hover = hover.clone();
     frame.draw(move |w| {
         draw::push_clip(w.x(), w.y(), w.w(), w.h());
-        draw::draw_rect_fill(w.x(), w.y(), w.w(), w.h(), SURFACE);
+        control_frame(w.x(), w.y(), w.w(), w.h(), SURFACE);
         let history = history.borrow();
         let rpm_max = history.rpm_max(ch);
         draw::set_font(Font::Helvetica, UI_TEXT_SIZE.get().clamp(12, 14));
@@ -113,16 +113,16 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
         }
         draw::set_font(Font::Helvetica, UI_TEXT_SIZE.get().clamp(12, 14));
         for (i, (color, text)) in [
-            (TEMP, "温度 0–125°C".to_string()),
-            (RPM, format!("RPM 0–{rpm_max}")),
-            (DUTY, "实际 0–100%".to_string()),
+            (TEMP, "温度 0–125 °C".to_string()),
+            (RPM, format!("0–{rpm_max} RPM")),
+            (DUTY, "实际占空比 0–100 %".to_string()),
         ]
         .into_iter()
         .enumerate()
         {
             let x = left + i as i32 * legend_width / 3;
             draw::set_draw_color(color);
-            draw::draw_rect_fill(x, w.y() + 14, 12, 3, color);
+            draw::draw_rect_fill(x, w.y() + 15, 12, 2, color);
             draw::draw_text2(
                 &text,
                 x + 17,
@@ -159,13 +159,14 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
             Align::Right | Align::Inside,
         );
         draw::push_clip(left, top, width + 1, height + 1);
-        for (metric, color, max) in [(0, TEMP, 125.0), (1, RPM, rpm_max as f64), (2, DUTY, 100.0)] {
+        let plot_y =
+            |value: f64, max: f64| top + height - (value / max * height as f64).round() as i32;
+        for (metric, color, max, _) in metrics {
             draw::set_draw_color(color);
-            draw::set_line_style(draw::LineStyle::Solid, 2);
             let mut previous: Option<(usize, i32, i32)> = None;
             for (index, value) in history.metric_points(ch, metric) {
                 let x = point_x(index, history.points.len(), history.capacity, left, width);
-                let y = top + height - (value / max * height as f64).round() as i32;
+                let y = plot_y(value, max);
                 if let Some((previous_index, px, py)) = previous {
                     draw::set_line_style(
                         if index > previous_index + 1 {
@@ -173,11 +174,11 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
                         } else {
                             draw::LineStyle::Solid
                         },
-                        2,
+                        1,
                     );
                     draw::draw_line(px, py, x, y);
                 }
-                draw::draw_rect_fill(x - 1, y - 1, 3, 3, color);
+                draw::draw_point(x, y);
                 previous = Some((index, x, y));
             }
         }
@@ -188,7 +189,7 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
         let mut labels: Vec<_> = labels
             .into_iter()
             .map(|(color, max, value, text)| {
-                let y = top + height - (value / max * height as f64).round() as i32;
+                let y = plot_y(value, max);
                 (color, text, y, y.clamp(top, top + height))
             })
             .collect();
@@ -235,7 +236,19 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
                 draw::set_draw_color(MUTED);
                 draw::set_line_style(draw::LineStyle::Dash, 1);
                 draw::draw_line(x, top, x, top + height);
+                draw::draw_line(left, my, left + width, my);
                 draw::set_line_style(draw::LineStyle::Solid, 0);
+                if let Some(reading) = reading {
+                    for (metric, color, max, _) in metrics {
+                        if let Some(value) = value(reading, metric) {
+                            let y = plot_y(value, max);
+                            if (top..=top + height).contains(&y) {
+                                draw::set_draw_color(color);
+                                draw::draw_pie(x - 3, y - 3, 6, 6, 0., 360.);
+                            }
+                        }
+                    }
+                }
                 let text = match reading {
                     Some(r) => format!(
                         "{} °C\n{} RPM\n{} %",
