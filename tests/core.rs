@@ -217,36 +217,25 @@ fn sampling_interval_and_history_count_accept_old_config_and_new_ranges() {
 }
 
 #[test]
-fn compatibility_patterns_preserve_existing_models_and_match_any_custom_rule() {
-    let mut c = CompatibilityConfig::default();
-    assert!(c.matches_machine("NP5x_6x_7x_SNx").unwrap());
-    assert!(c.matches_machine("SN NP5").unwrap());
-    assert!(!c.matches_machine("NP5").unwrap());
-    assert!(!c.matches_machine("SN").unwrap());
-    assert!(c.matches_machine("P16 Pro IXA1").unwrap());
-    assert!(c.matches_machine("P16 Pro IXA1 NP5x_7x_SNx").unwrap());
-    assert!(c.matches_machine("N960Kx").unwrap());
-    assert!(!c.matches_machine("N960Kx2").unwrap());
-    assert!(c.matches_machine("NP5x_6x_7x_SNx").unwrap());
-    assert!(!c.matches_machine("P16 Pro IXA2").unwrap());
-    assert!(!c.matches_machine("Other P16 Pro IXA1").unwrap());
-    c.model_whitelist.push("^P16 Pro IXA2$".into());
-    assert!(c.matches_machine("P16 Pro IXA2").unwrap());
-    c.model_whitelist.push("(?i)^游戏本-\\d+$".into());
-    assert!(c.matches_machine("游戏本-123").unwrap());
+fn compatibility_rejects_relative_dll_paths() {
+    let mut s = Settings::default();
+    s.compatibility.dll_path = Some("InsydeDCHU.dll".into());
+    assert!(s.validate().unwrap_err().contains("绝对路径"));
 }
 
 #[test]
-fn invalid_compatibility_patterns_and_relative_dll_paths_are_rejected() {
-    let mut s = Settings::default();
-    s.compatibility.model_whitelist.push("[".into());
-    assert!(s.validate().unwrap_err().contains("第 5 条"));
-    assert!(s.compatibility.matches_machine("NP5 SN").is_err());
-    s.compatibility.model_whitelist.clear();
-    assert!(s.validate().is_err());
-    s.compatibility = CompatibilityConfig::default();
-    s.compatibility.dll_path = Some("InsydeDCHU.dll".into());
-    assert!(s.validate().is_err());
+fn legacy_model_whitelist_is_ignored_and_removed_on_save() {
+    let mut settings = Settings::default();
+    settings.compatibility.dll_path = Some(std::env::temp_dir().join("InsydeDCHU.dll"));
+    let mut json = serde_json::to_value(&settings).unwrap();
+    json["compatibility"]["modelWhitelist"] = serde_json::json!(["[", "^N960Kx$"]);
+    let loaded: Settings = serde_json::from_value(json).unwrap();
+    loaded.validate().unwrap();
+    assert_eq!(loaded, settings);
+    let mut saved = serde_json::to_value(&loaded).unwrap();
+    assert!(saved["compatibility"].get("modelWhitelist").is_none());
+    saved["compatibility"]["unknown"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<Settings>(saved).is_err());
 }
 
 #[test]
@@ -255,9 +244,6 @@ fn compatibility_and_start_to_tray_roundtrip_with_old_configuration_defaults() {
         start_to_tray: true,
         ..Settings::default()
     };
-    s.compatibility
-        .model_whitelist
-        .push("^Custom model$".into());
     s.compatibility.dll_path = Some(std::env::temp_dir().join("InsydeDCHU.dll"));
     s.validate().unwrap();
     let mut json = serde_json::to_value(&s).unwrap();

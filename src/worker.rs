@@ -1,5 +1,5 @@
 use crate::{
-    config::{Settings, wildcard},
+    config::{CompatibilityConfig, Settings, wildcard},
     control::{ChannelState, cool_complete, ramp},
     hardware::{Hardware, Sample},
 };
@@ -28,6 +28,7 @@ pub enum Command {
     AutoSwitch(bool),
     Suspend,
     Resume,
+    TestConnection(CompatibilityConfig, Sender<crate::config::Result<String>>),
     Retry,
     Exit,
 }
@@ -64,12 +65,13 @@ impl Worker {
 }
 fn open(
     demo: bool,
-    compatibility: &crate::config::CompatibilityConfig,
+    compatibility: &CompatibilityConfig,
 ) -> std::result::Result<Box<dyn Hardware>, String> {
     if demo {
         Ok(Box::new(crate::hardware::Demo::default()))
     } else {
-        Ok(Box::new(crate::hardware::Insyde::open(compatibility)?))
+        let (hardware, _) = crate::hardware::Insyde::connect(compatibility)?;
+        Ok(Box::new(hardware))
     }
 }
 fn run(
@@ -172,6 +174,15 @@ fn run(
                     suspended = false;
                     changed = true;
                     sample = None;
+                }
+                Command::TestConnection(compatibility, reply) => {
+                    let result = if demo {
+                        Err("演示模式使用模拟硬件。".into())
+                    } else {
+                        crate::hardware::Insyde::connect(&compatibility)
+                            .map(|(hardware, sample)| hardware.connection_report(&sample))
+                    };
+                    let _ = reply.send(result);
                 }
                 Command::Retry => {
                     if !owned {

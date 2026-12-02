@@ -4,7 +4,7 @@ use crate::{
 };
 use libloading::Library;
 use sha2::{Digest, Sha256};
-use std::{path::PathBuf, time::Instant};
+use std::{path::Path, time::Instant};
 type GetBuffer = unsafe extern "system" fn(u32, *mut u8) -> i32;
 type SetData = unsafe extern "system" fn(u32, *const u8, u32) -> i32;
 #[derive(Clone, Debug)]
@@ -32,32 +32,33 @@ pub struct Insyde {
     description: String,
 }
 impl Insyde {
-    pub fn resolve(compatibility: &CompatibilityConfig) -> Result<(String, PathBuf)> {
-        let machine = crate::platform::machine()?;
-        Self::resolve_for_machine(compatibility, machine)
+    pub fn connect(compatibility: &CompatibilityConfig) -> Result<(Self, Sample)> {
+        compatibility.validate()?;
+        if let Some(path) = &compatibility.dll_path {
+            return Self::connect_path(path);
+        }
+        let (candidates, discovery_error) = crate::platform::dll_candidates();
+        let mut errors = Vec::new();
+        for path in candidates {
+            match Self::connect_path(&path) {
+                Ok(connection) => return Ok(connection),
+                Err(error) => errors.push(error),
+            }
+        }
+        if let Some(error) = discovery_error {
+            errors.push(format!("查询 FnKey 安装包失败：{error}"));
+        }
+        if errors.is_empty() {
+            Err("未找到 InsydeDCHU.dll，请安装本机的 Control Center 或指定 DLL 路径".into())
+        } else {
+            Err(format!("无法连接厂商 DLL：\n{}", errors.join("\n")))
+        }
     }
-    fn resolve_for_machine(
-        compatibility: &CompatibilityConfig,
-        machine: String,
-    ) -> Result<(String, PathBuf)> {
-        if !compatibility.matches_machine(&machine)? {
-            return Err(format!("当前机型 {machine} 未匹配机型白名单"));
-        }
-        let path = match &compatibility.dll_path {
-            Some(p) => p.clone(),
-            None => crate::platform::find_dll()?,
-        };
-        if !path.is_absolute() {
-            return Err("DLL 必须使用绝对路径".into());
-        }
-        if !path.is_file() {
-            return Err(format!("找不到 DLL：{}", path.display()));
-        }
-        Ok((machine, path))
+    fn connect_path(path: &Path) -> Result<(Self, Sample)> {
+        Self::load_and_probe(path).map_err(|error| format!("{}\n{error}", path.display()))
     }
-    pub fn open(compatibility: &CompatibilityConfig) -> Result<Self> {
-        let (machine, path) = Self::resolve(compatibility)?;
-        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    fn load_and_probe(path: &Path) -> Result<(Self, Sample)> {
+        let bytes = std::fs::read(path).map_err(|e| format!("读取 DLL 失败：{e}"))?;
         let hash = format!("{:x}", Sha256::digest(&bytes));
         // Only the actual x64 FnKey/DriverStore binaries inspected on this machine are supported.
         if ![
@@ -66,39 +67,53 @@ impl Insyde {
         ]
         .contains(&hash.as_str())
         {
-            return Err(format!(
-                "DLL 版本尚未验证：{}，SHA256 {hash}",
-                path.display()
-            ));
+            return Err(format!("DLL 版本尚未验证（SHA-256 {hash}）"));
         }
         let library =
-            unsafe { libloading::os::windows::Library::load_with_flags(&path, 0x100 | 0x800) }
-                .map_err(|e| e.to_string())?;
+            unsafe { libloading::os::windows::Library::load_with_flags(path, 0x100 | 0x800) }
+                .map_err(|e| format!("加载 DLL 失败：{e}"))?;
         let library: Library = library.into();
         let get = unsafe {
             *library
                 .get::<GetBuffer>(b"GetDCHU_Data_Buffer\0")
-                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("查找 DLL 导出 GetDCHU_Data_Buffer 失败：{e}"))?
         };
         let set = unsafe {
             *library
                 .get::<SetData>(b"SetDCHU_Data\0")
-                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("查找 DLL 导出 SetDCHU_Data 失败：{e}"))?
         };
         let mut s = Self {
             get,
             set,
             _library: library,
             count: 0,
-            description: format!("{machine}\n{}\nSHA256 {hash}", path.display()),
+            description: format!("{}\nSHA-256 {hash}", path.display()),
         };
         let b = s.buffer(13)?;
         s.count = b[12] as usize;
         if !(1..=3).contains(&s.count) {
             return Err(format!("风扇数量未知：{}", s.count));
         }
-        s.sample()?;
-        Ok(s)
+        let sample = s.sample()?;
+        Ok((s, sample))
+    }
+    pub fn connection_report(&self, sample: &Sample) -> String {
+        let mut report = format!(
+            "连接成功，已读取 {} 路风扇\n{}",
+            sample.channels.len(),
+            self.description
+        );
+        for (index, reading) in sample.channels.iter().enumerate() {
+            let rpm = reading.rpm.map_or("—".into(), |rpm| format!("{rpm} RPM"));
+            report.push_str(&format!(
+                "\n风扇 {}：{} °C · {}% · {rpm}",
+                index + 1,
+                reading.temperature,
+                reading.duty
+            ));
+        }
+        report
     }
     fn buffer(&mut self, cmd: u32) -> Result<[u8; 4096]> {
         // DLL copies the ACPI buffer plus a trailing byte; allocate beyond its 256-byte payload.
@@ -214,27 +229,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn custom_dll_resolution_checks_the_model_and_file_without_loading() {
-        let path = std::env::temp_dir().join(format!("clevo-resolve-{}.dll", std::process::id()));
-        std::fs::write(&path, b"resolution must not load this file").unwrap();
-        let c = CompatibilityConfig {
-            model_whitelist: vec!["^P16 Pro IXA1$".into()],
+    fn custom_connection_reports_missing_and_unverified_dlls() {
+        let path = std::env::temp_dir().join(format!("clevo-connect-{}.dll", std::process::id()));
+        let config = CompatibilityConfig {
             dll_path: Some(path.clone()),
         };
-        assert_eq!(
-            Insyde::resolve_for_machine(&c, "P16 Pro IXA1".into()).unwrap(),
-            ("P16 Pro IXA1".into(), path.clone())
-        );
         assert!(
-            Insyde::resolve_for_machine(&c, "Other model".into())
-                .unwrap_err()
-                .contains("未匹配")
+            Insyde::connect(&config)
+                .err()
+                .unwrap()
+                .contains("读取 DLL 失败")
         );
-        std::fs::remove_file(path).unwrap();
-        assert!(
-            Insyde::resolve_for_machine(&c, "P16 Pro IXA1".into())
-                .unwrap_err()
-                .contains("找不到 DLL")
-        );
+        std::fs::write(&path, b"unverified DLL contents").unwrap();
+        let result = Insyde::connect(&config);
+        std::fs::remove_file(&path).unwrap();
+        let error = result.err().unwrap();
+        assert!(error.contains("DLL 版本尚未验证"));
+        assert!(error.contains("SHA-256"));
     }
 }

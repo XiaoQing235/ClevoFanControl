@@ -88,47 +88,28 @@ fn default_history_points() -> usize {
     60
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", from = "StoredCompatibilityConfig")]
 pub struct CompatibilityConfig {
-    pub model_whitelist: Vec<String>,
     pub dll_path: Option<PathBuf>,
 }
-impl Default for CompatibilityConfig {
-    fn default() -> Self {
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StoredCompatibilityConfig {
+    dll_path: Option<PathBuf>,
+    #[serde(rename = "modelWhitelist")]
+    _legacy_model_whitelist: Option<serde::de::IgnoredAny>,
+}
+impl From<StoredCompatibilityConfig> for CompatibilityConfig {
+    fn from(stored: StoredCompatibilityConfig) -> Self {
         Self {
-            model_whitelist: vec![
-                "(?s)NP5.*SN|SN.*NP5".into(),
-                "^P16 Pro IXA1$".into(),
-                "^P16 Pro IXA1 NP5x_7x_SNx$".into(),
-                "^N960Kx$".into(),
-            ],
-            dll_path: None,
+            dll_path: stored.dll_path,
         }
     }
 }
 impl CompatibilityConfig {
-    fn regexes(&self) -> Result<Vec<regex::Regex>> {
-        if self.model_whitelist.is_empty() {
-            return Err("机型白名单至少需要一条正则表达式".into());
-        }
-        self.model_whitelist
-            .iter()
-            .enumerate()
-            .map(|(i, pattern)| {
-                if pattern.trim().is_empty() {
-                    return Err(format!("机型白名单第 {} 条不能为空", i + 1));
-                }
-                regex::Regex::new(pattern)
-                    .map_err(|e| format!("机型白名单第 {} 条正则表达式无效：{e}", i + 1))
-            })
-            .collect()
-    }
-    pub fn matches_machine(&self, machine: &str) -> Result<bool> {
-        Ok(self.regexes()?.iter().any(|r| r.is_match(machine)))
-    }
     pub fn validate(&self) -> Result<()> {
-        self.regexes()?;
         if self.dll_path.as_ref().is_some_and(|p| !p.is_absolute()) {
             return Err("自定义 DLL 必须使用绝对路径，留空则自动查找".into());
         }

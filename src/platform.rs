@@ -271,38 +271,36 @@ pub fn set_autorun(enabled: bool) -> Result<()> {
     }
     Ok(())
 }
-pub fn machine() -> Result<String> {
-    run(
+pub fn dll_candidates() -> (Vec<PathBuf>, Option<String>) {
+    let packages = run(
         "powershell.exe",
         &[
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "(Get-ItemProperty 'HKLM:\\HARDWARE\\DESCRIPTION\\System\\BIOS').SystemProductName",
+            "Get-AppxPackage '*FnhotkeysandOSD*' -ErrorAction Stop | Select-Object -ExpandProperty InstallLocation",
         ],
-    )
-    .map(|s| s.trim().to_string())
-}
-pub fn find_dll() -> Result<PathBuf> {
-    let p = run(
-        "powershell.exe",
-        &[
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Get-AppxPackage '*FnhotkeysandOSD*' | ForEach-Object { Join-Path $_.InstallLocation 'FnKey\\InsydeDCHU.dll' } | Select-Object -First 1",
-        ],
-    )?;
-    let path = PathBuf::from(p.trim());
-    if path.is_absolute() && path.is_file() {
-        return Ok(path);
+    );
+    let mut paths = Vec::new();
+    let mut add = |directory: &Path| {
+        let path = directory.join("InsydeDCHU.dll");
+        if path.is_absolute() && path.is_file() && !paths.contains(&path) {
+            paths.push(path);
+        }
+    };
+    if let Ok(packages) = &packages {
+        for location in packages.lines().map(str::trim) {
+            let fn_key = Path::new(location).join("FnKey");
+            add(&fn_key);
+            add(&fn_key.join("CC40"));
+        }
     }
-    let path = PathBuf::from(r"C:\Program Files (x86)\ControlCenter\InsydeDCHU.dll");
-    if path.is_file() {
-        Ok(path)
-    } else {
-        Err("未找到官方 x64 InsydeDCHU.dll，请先安装 Control Center 驱动".into())
+    if let Some(program_files) = std::env::var_os("ProgramFiles(x86)") {
+        let control_center = PathBuf::from(program_files).join("ControlCenter");
+        add(&control_center);
+        add(&control_center.join("DCHU"));
     }
+    (paths, packages.err())
 }
 
 #[derive(Clone, Copy, Debug)]

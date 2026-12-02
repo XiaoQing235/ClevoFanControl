@@ -819,36 +819,6 @@ pub fn startup_error(message: &str) {
     let (tx, _) = app::channel::<Action>();
     dialogs::alert(&native_rx, tx, message);
 }
-pub fn startup_compatibility(
-    settings: &mut Settings,
-    path: &std::path::Path,
-    reason: &str,
-) -> bool {
-    let _app = app::App::default().with_scheme(app::Scheme::Base);
-    install_control_style();
-    UI_TEXT_SIZE.set(settings.font_size * 4 / 3);
-    apply_family(settings.font_family.clone());
-    apply_theme(settings.theme);
-    let (_native_tx, native_rx) = mpsc::channel();
-    let (tx, _) = app::channel::<Action>();
-    let mut candidate = settings.clone();
-    let mut message = reason.to_string();
-    loop {
-        let Some(compatibility) =
-            dialogs::compatibility(&candidate.compatibility, &message, true, &native_rx, tx)
-        else {
-            return false;
-        };
-        candidate.compatibility = compatibility;
-        match candidate.save(path) {
-            Ok(()) => {
-                *settings = candidate;
-                return true;
-            }
-            Err(e) => message = e,
-        }
-    }
-}
 pub fn run(
     mut settings: Settings,
     path: PathBuf,
@@ -1147,9 +1117,9 @@ pub fn run(
     let heading = section("硬件兼容");
     settings_root.fixed(&heading, 28);
     let mut row = Flex::default().row();
-    let compatibility = button("兼容配置…", Action::Compatibility, tx);
+    let compatibility = button("DLL 连接…", Action::Compatibility, tx);
     row.fixed(&compatibility, 180);
-    let mut compatibility_note = label("修改机型白名单和 DLL 路径，保存后下次启动生效。");
+    let mut compatibility_note = label("检查厂商 DLL、驱动连接和风扇遥测。");
     compatibility_note.set_align(Align::Left | Align::Inside | Align::Wrap);
     row.end();
     settings_root.fixed(&row, 44);
@@ -1461,13 +1431,9 @@ pub fn run(
                     );
                 }
                 Action::Compatibility => {
-                    if let Some(compatibility) = dialogs::compatibility(
-                        &settings.compatibility,
-                        "修改后请保存并应用；兼容配置将在下次启动时生效。",
-                        false,
-                        &nrx,
-                        tx,
-                    ) {
+                    if let Some(compatibility) =
+                        dialogs::compatibility(&settings.compatibility, &worker.tx, &nrx, tx)
+                    {
                         settings.compatibility = compatibility;
                         store_dirty = true;
                     }
