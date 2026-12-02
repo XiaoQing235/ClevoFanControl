@@ -1368,6 +1368,12 @@ pub fn run(
                     }
                     last_snapshot = Some(s);
                 }
+                WorkerEvent::ConnectionFailed(error) => {
+                    if !exiting && dialogs::connection_failed(&error, &nrx, tx) {
+                        win.show();
+                        tx.send(Action::Compatibility);
+                    }
+                }
                 WorkerEvent::CoolingDone(request_id) => {
                     if request_id == force_request_id {
                         force_active.set(false);

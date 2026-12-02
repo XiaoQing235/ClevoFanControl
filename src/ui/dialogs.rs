@@ -51,7 +51,10 @@ pub(super) fn compatibility(
     message.set_text_size(size);
     message.wrap_mode(WrapMode::AtBounds, 0);
     let mut message_buffer = TextBuffer::default();
-    message_buffer.set_text("测试连接会只读采样。路径可以通过主界面的「保存并应用」保存。");
+    message_buffer.set_text(
+        "请选择本机厂商的 InsydeDCHU.dll，或留空让程序自动查找。\n\
+         「测试连接」会读取风扇遥测。通过后点「确定」，回到主界面「保存并应用」，再选「更多 → 重试连接」。",
+    );
     message.set_buffer(message_buffer.clone());
     let mut row = Flex::default().row();
     row.set_pad(12);
@@ -272,6 +275,20 @@ impl DialogView {
 }
 pub(super) fn alert(native: &mpsc::Receiver<NativeEvent>, parent: app::Sender<Action>, body: &str) {
     DialogView::new("操作未完成", body, None, &["关闭"]).run(native, parent);
+}
+pub(super) fn connection_failed(
+    error: &str,
+    native: &mpsc::Receiver<NativeEvent>,
+    parent: app::Sender<Action>,
+) -> bool {
+    DialogView::new(
+        "DLL 连接失败",
+        "打开 DLL 连接设置，选择本机 Control Center 或 FnKey 提供的 InsydeDCHU.dll，并测试连接。",
+        Some(error),
+        &["稍后", "配置 DLL"],
+    )
+    .run(native, parent)
+        == Some(1)
 }
 pub(super) fn confirm(
     native: &mpsc::Receiver<NativeEvent>,

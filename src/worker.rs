@@ -35,6 +35,7 @@ pub enum Command {
 pub enum Event {
     Sample(Option<Sample>),
     Snapshot(Snapshot),
+    ConnectionFailed(String),
     CoolingDone(u64),
     Stopped(std::result::Result<(), String>),
 }
@@ -87,7 +88,10 @@ fn run(
         .is_ok_and(|h| h.description().contains("演示模式"));
     match initial {
         Ok(h) => hardware = Some(h),
-        Err(e) => error = Some(e),
+        Err(e) => {
+            let _ = tx.send(Event::ConnectionFailed(e.clone()));
+            error = Some(e);
+        }
     }
     let mut active: Option<String> = None;
     let mut cfg = settings.global.clone();
@@ -193,7 +197,10 @@ fn run(
                                 fault = false;
                                 changed = true
                             }
-                            Err(e) => error = Some(e),
+                            Err(e) => {
+                                let _ = tx.send(Event::ConnectionFailed(e.clone()));
+                                error = Some(e);
+                            }
                         }
                     }
                 }
@@ -483,6 +490,41 @@ mod tests {
         tx.send(Command::Exit).unwrap();
         until(&rx, |e| matches!(e, Event::Stopped(Ok(()))));
         join.join().unwrap();
+    }
+    #[test]
+    fn startup_and_retry_each_report_a_connection_failure_once() {
+        let mut settings = Settings::default();
+        settings.compatibility.dll_path = Some(
+            std::env::current_exe()
+                .unwrap()
+                .with_extension("missing-dll"),
+        );
+        let (tx, rx) = mpsc::channel();
+        let (events, received) = mpsc::channel();
+        let join = thread::spawn(move || run(settings, Err("startup failure".into()), rx, events));
+
+        assert!(matches!(
+            received.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Event::ConnectionFailed(error) if error == "startup failure"
+        ));
+        for _ in 0..2 {
+            loop {
+                match received.recv_timeout(Duration::from_secs(2)).unwrap() {
+                    Event::Snapshot(snapshot) => {
+                        assert_eq!(snapshot.mode, "不可用");
+                        break;
+                    }
+                    Event::ConnectionFailed(error) => panic!("duplicate failure: {error}"),
+                    _ => {}
+                }
+            }
+        }
+        tx.send(Command::Retry).unwrap();
+        until(
+            &received,
+            |event| matches!(event, Event::ConnectionFailed(error) if error.contains("读取 DLL 失败")),
+        );
+        stop(tx, received, join);
     }
     #[test]
     fn sampling_events_include_failures_but_not_status_refreshes() {
