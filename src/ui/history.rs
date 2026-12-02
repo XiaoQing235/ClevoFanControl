@@ -45,6 +45,9 @@ impl History {
             .max(6)
             * 1000
     }
+    fn sample_count(&self, ch: usize) -> usize {
+        self.metric_points(ch, 0).count()
+    }
 }
 fn point_x(index: usize, length: usize, capacity: usize, left: i32, width: i32) -> i32 {
     left + width
@@ -75,7 +78,7 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
     let draw_hover = hover.clone();
     frame.draw(move |w| {
         draw::push_clip(w.x(), w.y(), w.w(), w.h());
-        control_frame(w.x(), w.y(), w.w(), w.h(), SURFACE);
+        draw::draw_rect_fill(w.x(), w.y(), w.w(), w.h(), SURFACE);
         let history = history.borrow();
         let rpm_max = history.rpm_max(ch);
         draw::set_font(Font::Helvetica, UI_TEXT_SIZE.get().clamp(12, 14));
@@ -132,7 +135,7 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
                 Align::Left | Align::Inside,
             );
         }
-        draw::set_draw_color(GRID);
+        draw::set_draw_color(Color::color_average(GRID, SURFACE, 0.65));
         for i in 0..=4 {
             let y = top + height * i / 4;
             draw::draw_line(left, y, left + width, y);
@@ -167,15 +170,10 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
             for (index, value) in history.metric_points(ch, metric) {
                 let x = point_x(index, history.points.len(), history.capacity, left, width);
                 let y = plot_y(value, max);
-                if let Some((previous_index, px, py)) = previous {
-                    draw::set_line_style(
-                        if index > previous_index + 1 {
-                            draw::LineStyle::Dash
-                        } else {
-                            draw::LineStyle::Solid
-                        },
-                        1,
-                    );
+                if let Some((previous_index, px, py)) = previous
+                    && index == previous_index + 1
+                {
+                    draw::set_line_style(draw::LineStyle::Solid, 1);
                     draw::draw_line(px, py, x, y);
                 }
                 draw::draw_point(x, y);
@@ -215,13 +213,15 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
                 Align::Left | Align::Inside,
             );
         }
-        if !history
-            .points
-            .iter()
-            .any(|s| s.as_ref().is_some_and(|s| s.channels.get(ch).is_some()))
-        {
+        let sample_count = history.sample_count(ch);
+        if sample_count < 2 {
             draw::set_draw_color(MUTED);
-            draw::draw_text2("等待采样…", left, top, width, height, Align::Center);
+            let status = if sample_count == 0 {
+                "等待采样…"
+            } else {
+                "样本不足 · 等待更多采样"
+            };
+            draw::draw_text2(status, left, top, width, height, Align::Center);
         }
         if let Some((mx, my)) = draw_hover.get() {
             let (mx, my) = (w.x() + mx, w.y() + my);
@@ -304,7 +304,7 @@ mod tests {
         }
     }
     #[test]
-    fn failed_samples_occupy_positions_and_metrics_bridge_gaps() {
+    fn failed_samples_occupy_positions_without_counting_as_data() {
         let s = Sample {
             at: Instant::now(),
             channels: vec![Reading {
@@ -314,14 +314,18 @@ mod tests {
             }],
         };
         let mut h = History::new(10);
+        assert_eq!(h.sample_count(0), 0);
         h.push(Some(s.clone()));
         h.push(None);
+        assert_eq!(h.sample_count(0), 1);
         h.push(None);
         let mut no_rpm = s.clone();
         no_rpm.channels[0].rpm = None;
         h.push(Some(no_rpm));
         h.push(Some(s.clone()));
         assert_eq!(h.points.len(), 5);
+        assert_eq!(h.sample_count(0), 3);
+        assert_eq!(h.sample_count(1), 0);
         assert_eq!(
             h.metric_points(0, 0).map(|(i, _)| i).collect::<Vec<_>>(),
             vec![0, 3, 4]

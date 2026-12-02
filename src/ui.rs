@@ -1,6 +1,6 @@
 mod dialogs;
 mod history;
-// Hallmark: charcoal dual-channel workbench, system UI font and monospace readings.
+// Hallmark: charcoal channel panels with continuous telemetry and fixed action bars.
 use clevo_fan_control::{
     config::{self, ControlConfig, Point, Preset, Settings, Theme},
     control::linear,
@@ -251,11 +251,68 @@ fn chart_heading(title: &str, detail: &str) -> Flex {
     row.fixed(&detail, 220);
     row
 }
-fn metric(caption: &str, unit: &'static str, color: Color) -> Frame {
+fn status_tag(text: &str) -> Frame {
+    let mut tag = label(text);
+    tag.set_frame(FrameType::ThinUpBox);
+    tag.set_color(PAPER);
+    tag.set_align(Align::Left | Align::Inside | Align::Clip);
+    tag
+}
+fn style_profile_choice(choice: &mut Choice) {
+    choice.set_color(PAPER);
+    choice.set_text_color(INK);
+    let hovered = Rc::new(Cell::new(false));
+    let draw_hover = hovered.clone();
+    choice.draw(move |w| {
+        let (x, y, width, height) = (w.x(), w.y(), w.w(), w.h());
+        let active = w.active_r();
+        let fill = if active && draw_hover.get() {
+            SURFACE.lighter()
+        } else {
+            PAPER
+        };
+        draw::push_clip(x, y, width, height);
+        control_frame(x, y, width, height, fill);
+        draw::set_draw_color(if active { INK } else { MUTED });
+        draw::set_font(Font::Helvetica, w.text_size());
+        draw::draw_text2(
+            w.choice().as_deref().unwrap_or(""),
+            x + 7,
+            y,
+            width - 26,
+            height,
+            Align::Left | Align::Inside | Align::Clip,
+        );
+        let arrow_x = x + width - 13;
+        let arrow_y = y + height / 2;
+        draw::draw_line(arrow_x - 4, arrow_y - 2, arrow_x, arrow_y + 2);
+        draw::draw_line(arrow_x, arrow_y + 2, arrow_x + 4, arrow_y - 2);
+        if w.has_focus() && active {
+            draw::set_draw_color(ACCENT);
+            draw::draw_rounded_rect(x + 1, y + 1, width - 2, height - 2, 3);
+        }
+        draw::pop_clip();
+    });
+    choice.handle(move |w, event| {
+        match event {
+            Event::Enter | Event::Leave => {
+                hovered.set(event == Event::Enter);
+                w.redraw();
+            }
+            Event::Focus | Event::Unfocus => w.redraw(),
+            _ => {}
+        }
+        false
+    });
+}
+fn metric(caption: &str, unit: &'static str, color: Color, divider: bool) -> Frame {
     let mut frame = Frame::default().with_label("—");
     let caption = caption.to_owned();
     frame.draw(move |w| {
-        control_frame(w.x(), w.y(), w.w(), w.h(), SURFACE);
+        if divider {
+            draw::set_draw_color(BORDER);
+            draw::draw_line(w.x(), w.y() + 4, w.x(), w.y() + w.h() - 5);
+        }
         let size = UI_TEXT_SIZE.get().clamp(11, 16);
         draw::set_font(Font::Helvetica, size);
         draw::set_draw_color(MUTED);
@@ -268,7 +325,7 @@ fn metric(caption: &str, unit: &'static str, color: Color) -> Frame {
             Align::Left | Align::Inside,
         );
         let value = w.label();
-        let y = w.y() + 8 + size;
+        let y = w.y() + 6 + size;
         draw::set_font(Font::CourierBold, size + 6);
         let value_width = draw::measure(&value, false).0;
         draw::set_draw_color(color);
@@ -309,6 +366,30 @@ fn spin(min: f64, max: f64, val: f64, action: Action, tx: app::Sender<Action>) -
     s.set_value(val);
     s.set_callback(move |_| tx.send(action));
     s
+}
+fn node_field(
+    name: &str,
+    (min, max, value): (f64, f64, f64),
+    channel: usize,
+    tx: app::Sender<Action>,
+) -> Spinner {
+    let mut row = Flex::default().row();
+    let mut caption = label(name);
+    caption.set_label_color(MUTED);
+    row.fixed(&caption, if name == "节点" { 41 } else { 25 });
+    let mut field = spin(min, max, value, Action::Numeric(channel), tx);
+    field.set_frame(FrameType::ThinUpBox);
+    field.set_color(PAPER);
+    if let Some(group) = field.as_group() {
+        for i in 0..group.children() {
+            if let Some(mut widget) = group.child(i) {
+                widget.set_frame(FrameType::FlatBox);
+                widget.set_color(PAPER);
+            }
+        }
+    }
+    row.end();
+    field
 }
 fn checkbox(text: &str, val: bool) -> CheckButton {
     let mut b = CheckButton::default().with_label(text);
@@ -351,6 +432,48 @@ fn hover_box(w: &Frame, x: i32, y: i32, text: &str) {
     draw::draw_text2(text, x + 8, y + 6, tw, th, Align::Left | Align::Inside);
     draw::pop_clip();
 }
+struct CurvePlot {
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+}
+impl CurvePlot {
+    fn new(w: &Frame) -> Self {
+        Self {
+            left: w.x() + 45,
+            top: w.y() + 20,
+            width: w.w() - 65,
+            height: w.h() - 52,
+        }
+    }
+    fn x(&self, temp: i32) -> i32 {
+        self.left + ((temp - 30) * self.width + 35) / 70
+    }
+    fn y(&self, duty: i32) -> i32 {
+        self.top + ((100 - duty) * self.height + 50) / 100
+    }
+    fn point(&self, x: i32, y: i32) -> (i32, i32) {
+        let temp = 30.0 + f64::from(x - self.left) * 70.0 / f64::from(self.width.max(1));
+        let duty = 100.0 - f64::from(y - self.top) * 100.0 / f64::from(self.height.max(1));
+        (
+            (temp.round() as i32).clamp(30, 100),
+            (duty.round() as i32).clamp(0, 100),
+        )
+    }
+    fn node_at(&self, points: &[Point], x: i32, y: i32) -> Option<usize> {
+        points
+            .iter()
+            .enumerate()
+            .filter_map(|(index, p)| {
+                let dx = self.x(p.temperature) - x;
+                let dy = self.y(p.duty) - y;
+                (dx.abs() < 12 && dy.abs() < 12).then_some((dx * dx + dy * dy, index))
+            })
+            .min()
+            .map(|(_, index)| index)
+    }
+}
 fn canvas(ch: usize, editor: Rc<RefCell<Editor>>) -> Frame {
     let mut f = Frame::default();
     f.set_frame(FrameType::FlatBox);
@@ -359,16 +482,19 @@ fn canvas(ch: usize, editor: Rc<RefCell<Editor>>) -> Frame {
     let draw_hover = hover.clone();
     let e = editor.clone();
     f.draw(move |w| {
-        control_frame(w.x(), w.y(), w.w(), w.h(), SURFACE);
-        let l = w.x() + 45;
-        let t = w.y() + 20;
-        let width = w.w() - 65;
-        let height = w.h() - 52;
+        control_frame(w.x(), w.y(), w.w(), w.h(), PAPER);
+        let plot = CurvePlot::new(w);
+        let CurvePlot {
+            left: l,
+            top: t,
+            width,
+            height,
+        } = plot;
         if width <= 0 || height <= 0 {
             return;
         }
-        let px = |v: i32| l + (v - 30) * width / 70;
-        let py = |v: i32| t + height - v * height / 100;
+        let px = |v| plot.x(v);
+        let py = |v| plot.y(v);
         draw::set_font(Font::Helvetica, UI_TEXT_SIZE.get().clamp(12, 16));
         for temp in (30..=100).step_by(10) {
             draw::set_draw_color(GRID);
@@ -455,7 +581,7 @@ fn canvas(ch: usize, editor: Rc<RefCell<Editor>>) -> Frame {
             draw::set_draw_color(DRAFT);
             draw::draw_pie(x - r, y - r, 2 * r, 2 * r, 0., 360.);
             if e.selection[ch] == i {
-                draw::set_draw_color(SURFACE);
+                draw::set_draw_color(PAPER);
                 draw::draw_pie(x - 3, y - 3, 6, 6, 0., 360.);
             }
         }
@@ -465,11 +591,8 @@ fn canvas(ch: usize, editor: Rc<RefCell<Editor>>) -> Frame {
         }
         if let Some((mx, my)) = draw_hover.get() {
             let (mx, my) = (w.x() + mx, w.y() + my);
-            if let Some((i, p)) = points
-                .iter()
-                .enumerate()
-                .find(|(_, p)| (px(p.temperature) - mx).abs() < 12 && (py(p.duty) - my).abs() < 12)
-            {
+            if let Some(i) = plot.node_at(points, mx, my) {
+                let p = &points[i];
                 hover_box(
                     w,
                     mx,
@@ -496,20 +619,13 @@ fn canvas(ch: usize, editor: Rc<RefCell<Editor>>) -> Frame {
             let _ = w.take_focus();
         }
         let mut e = editor.borrow_mut();
-        let l = w.x() + 45;
-        let t = w.y() + 20;
-        let width = w.w() - 65;
-        let height = w.h() - 52;
-        let temp = (30 + (app::event_x() - l) * 70 / width.max(1)).clamp(30, 100);
-        let duty = (100 - (app::event_y() - t) * 100 / height.max(1)).clamp(0, 100);
+        let plot = CurvePlot::new(w);
+        let (x, y) = (app::event_x(), app::event_y());
+        let (temp, duty) = plot.point(x, y);
         match event {
             Event::Enter | Event::Move | Event::Leave => true,
             Event::Push => {
-                let index = e.curve(ch).iter().position(|p| {
-                    let x = l + (p.temperature - 30) * width / 70;
-                    let y = t + height - p.duty * height / 100;
-                    (x - app::event_x()).abs() < 12 && (y - app::event_y()).abs() < 12
-                });
+                let index = plot.node_at(e.curve(ch), x, y);
                 if let Some(i) = index {
                     e.selection[ch] = i;
                     dragging = true;
@@ -744,133 +860,136 @@ pub fn run(
         dirty: false,
         target: None,
     }));
+    let (_, _, work_width, work_height) = app::screen_work_area(0);
+    let minimum_width = 980;
+    let minimum_height = 630;
+    let fit = |w: i32, h: i32| {
+        (
+            w.min(work_width - 16).max(minimum_width),
+            h.min(work_height - 44).max(minimum_height),
+        )
+    };
+    let (width, height) = fit(1080, 850);
     let mut win = Window::default()
-        .with_size(1080, 850)
+        .with_size(width, height)
         .with_label("ClevoFanControl · x64")
         .center_screen();
     if let Ok(icon) = fltk::image::PngImage::from_data(include_bytes!("../assets/Fan.png")) {
         win.set_icon(Some(icon));
     }
     win.set_color(PAPER);
-    let mut scroll = Scroll::default_fill();
-    scroll.set_type(ScrollType::Vertical);
-    let mut root = Flex::default().with_size(win.w(), win.h()).column();
-    root.set_margin(14);
-    root.set_pad(8);
+    let mut root = Flex::default_fill().column();
+    root.set_pad(0);
 
-    let mut top = Flex::default().row();
-    top.set_pad(8);
-    let running_caption = section("运行配置");
-    top.fixed(&running_caption, 88);
-    let mut running = label("—");
-    running.set_align(Align::Left | Align::Inside | Align::Clip);
-    let editing_caption = section("编辑配置");
-    top.fixed(&editing_caption, 88);
-    let mut choice = Choice::default();
-    top.fixed(&choice, 160);
-    let manager = button("管理预设", Action::Presets, tx);
-    top.fixed(&manager, 94);
-    let mut draft_status = label("");
-    draft_status.set_label_color(DRAFT);
-    top.fixed(&draft_status, 112);
-    let settings_button = button("设置", Action::Settings, tx);
-    top.fixed(&settings_button, 58);
-    let about = button("关于", Action::About, tx);
-    top.fixed(&about, 58);
-    top.end();
-    root.fixed(&top, 30);
-
-    let mut status = Flex::default().row();
-    status.set_pad(8);
-    let state_caption = section("接管状态");
-    status.fixed(&state_caption, 88);
-    let mut mode = label(if demo {
+    let mut header = Flex::default().row();
+    header.set_margin(8);
+    header.set_pad(8);
+    header.set_color(SURFACE);
+    header.set_frame(FrameType::FlatBox);
+    let mut running = status_tag("运行：—");
+    let mut mode = status_tag(if demo {
         "模拟 · 正在启动…"
     } else {
         "正在连接硬件…"
     });
+    header.fixed(&mode, 156);
+    let caption = section("编辑：");
+    header.fixed(&caption, 52);
+    let mut choice = Choice::default();
+    style_profile_choice(&mut choice);
+    header.fixed(&choice, 134);
+    let manager = button("管理预设", Action::Presets, tx);
+    header.fixed(&manager, 88);
+    let mut draft_status = label("");
+    draft_status.set_label_color(DRAFT);
+    header.fixed(&draft_status, 86);
     let auto = check("自动匹配进程", settings.auto_switch, Action::Auto, tx);
-    status.fixed(&auto, 134);
-    status.end();
-    root.fixed(&status, 25);
+    header.fixed(&auto, 126);
+    let settings_button = button("设置", Action::Settings, tx);
+    header.fixed(&settings_button, 53);
+    let about = button("关于", Action::About, tx);
+    header.fixed(&about, 53);
+    header.end();
+    root.fixed(&header, 44);
 
+    let mut scroll = Scroll::default();
+    scroll.set_type(ScrollType::Vertical);
+    let mut workspace = Flex::default().with_size(win.w(), win.h() - 176).row();
+    workspace.set_margin(12);
+    workspace.set_pad(10);
     let history = Rc::new(RefCell::new(history::History::new(settings.history_points)));
     let mut history_canvases = vec![];
-    let mut graphs = Flex::default().row();
-    graphs.set_pad(14);
     let mut canvases = vec![];
     let mut readings = vec![];
     let mut numbers = vec![];
-    for (ch, name) in ["CPU", "GPU"].into_iter().enumerate() {
-        let mut col = Flex::default().column();
-        col.set_pad(6);
-        let heading = chart_heading(name, "");
-        col.fixed(&heading, 23);
 
-        let mut row = Flex::default().row();
-        row.set_pad(6);
+    for (ch, name) in ["CPU", "GPU"].into_iter().enumerate() {
+        let mut channel = Flex::default().column();
+        channel.set_frame(FrameType::ThinUpBox);
+        channel.set_color(SURFACE);
+        channel.set_margin(10);
+        channel.set_pad(6);
+        let heading = chart_heading(name, "");
+        channel.fixed(&heading, 24);
+
+        let mut telemetry = Flex::default().row();
+        telemetry.set_frame(FrameType::ThinUpBox);
+        telemetry.set_color(PAPER);
+        telemetry.set_margin(2);
         let metrics = [
-            metric("温度", "°C", history::TEMP),
-            metric("实际占空比", "%", history::DUTY),
-            metric("实际转速", "RPM", history::RPM),
-            metric("目标占空比", "%", DRAFT),
+            metric("温度", "°C", history::TEMP, false),
+            metric("实际占空比", "%", history::DUTY, true),
+            metric("实际转速", "RPM", history::RPM, true),
+            metric("目标占空比", "%", DRAFT, true),
         ];
         let mut target = metrics[3].clone();
         target.set_tooltip("由当前运行配置计算（曲线编辑区显示草稿）");
         readings.push(metrics);
-        row.end();
-        col.fixed(&row, 58);
+        telemetry.end();
+        channel.fixed(&telemetry, 52);
 
-        let heading = chart_heading("风扇曲线", "可编辑  ·  温度 °C → 占空比 %");
-        col.fixed(&heading, 24);
+        let heading = chart_heading("曲线编辑", "温度 °C → 占空比 %");
+        channel.fixed(&heading, 24);
         canvases.push(canvas(ch, editor.clone()));
-        let mut row = Flex::default().row();
-        row.set_pad(5);
-        let mut n = spin(1., 16., 1., Action::Numeric(ch), tx);
-        n.set_tooltip("选中节点编号");
-        let mut temp = spin(30., 100., 45., Action::Numeric(ch), tx);
+        let mut node_bar = Flex::default().row();
+        node_bar.set_pad(5);
+        let mut node = node_field("节点", (1., 16., 1.), ch, tx);
+        node.set_tooltip("选中节点编号");
+        let mut temp = node_field("°C", (30., 100., 45.), ch, tx);
         temp.set_tooltip("节点温度（°C）");
-        let mut duty = spin(0., 100., 40., Action::Numeric(ch), tx);
+        let mut duty = node_field("%", (0., 100., 40.), ch, tx);
         duty.set_tooltip("节点占空比（%）");
         let add = button("添加", Action::Node(ch, 1), tx);
-        row.fixed(&add, 52);
-        let del = button("删除", Action::Node(ch, -1), tx);
-        row.fixed(&del, 52);
+        node_bar.fixed(&add, 48);
+        let delete = button("删除", Action::Node(ch, -1), tx);
+        node_bar.fixed(&delete, 48);
         let reset = button("重置曲线", Action::Node(ch, 0), tx);
-        row.fixed(&reset, 94);
-        row.end();
-        col.fixed(&row, 29);
-        numbers.push((n, temp, duty));
+        node_bar.fixed(&reset, 85);
+        node_bar.end();
+        channel.fixed(&node_bar, 28);
+        numbers.push((node, temp, duty));
 
-        let mut row = Flex::default().row();
-        row.set_pad(5);
-        for text in ["节点", "温度 °C", "占空比 %"] {
-            let mut caption = label(text);
-            caption.set_label_color(MUTED);
-        }
-        let space = Frame::default();
-        row.fixed(&space, 208);
-        row.end();
-        col.fixed(&row, 20);
-
-        let caption = chart_heading("采样历史", "只读");
-        col.fixed(&caption, 24);
+        let heading = chart_heading("采样历史", "只读");
+        channel.fixed(&heading, 24);
         let chart = history::chart(ch, history.clone());
-        col.fixed(&chart, 160);
+        channel.fixed(&chart, 156);
         history_canvases.push(chart);
-        col.end();
+        channel.end();
     }
-    graphs.end();
-    let mut hint = label("拖动节点 · 双击插入 · 方向键微调 · Shift ×5 · Delete 删除");
-    hint.set_label_color(MUTED);
-    root.fixed(&hint, 22);
+    workspace.end();
+    scroll.end();
 
+    let mut dock = Flex::default().column();
+    dock.set_frame(FrameType::FlatBox);
+    dock.set_color(SURFACE);
+    dock.set_margin(8);
+    dock.set_pad(6);
     let mut controls = Flex::default().row();
     controls.set_pad(8);
     let heading = section("控制设置");
-    controls.fixed(&heading, 90);
+    controls.fixed(&heading, 86);
     let caption = label("温度滞回（°C）");
-    controls.fixed(&caption, 138);
+    controls.fixed(&caption, 128);
     let transition = spin(
         0.,
         10.,
@@ -878,9 +997,9 @@ pub fn run(
         Action::Edit,
         tx,
     );
-    controls.fixed(&transition, 63);
+    controls.fixed(&transition, 59);
     let caption = label("冷却至低于（°C）");
-    controls.fixed(&caption, 156);
+    controls.fixed(&caption, 144);
     let threshold = spin(
         0.,
         100.,
@@ -888,12 +1007,12 @@ pub fn run(
         Action::Edit,
         tx,
     );
-    controls.fixed(&threshold, 65);
+    controls.fixed(&threshold, 61);
     let lin = check("线性插值", settings.global.linear, Action::Edit, tx);
     let soft = check("平滑调速", settings.global.soft_control, Action::Edit, tx);
     let take = check("软件接管", settings.global.take_over, Action::Takeover, tx);
     controls.end();
-    root.fixed(&controls, 30);
+    dock.fixed(&controls, 29);
 
     let mut actions = Flex::default().row();
     actions.set_pad(8);
@@ -901,6 +1020,7 @@ pub fn run(
     let mut force = Button::default().with_label("强制冷却 95%");
     style_button(&mut force, false);
     force.set_label_color(history::TEMP);
+    force.set_tooltip("一次性冷却，达到阈值后返回原运行策略");
     let requested = force_active.clone();
     force.set_callback(move |_| {
         let enabled = !requested.get();
@@ -908,10 +1028,12 @@ pub fn run(
         tx.send(Action::Force(enabled));
     });
     actions.fixed(&force, 152);
-    let mut one_shot = label("一次性操作");
-    one_shot.set_label_color(MUTED);
-    actions.fixed(&one_shot, 108);
-    let mut notice = label(load_error.as_deref().unwrap_or(""));
+    let mut notice = label(
+        load_error
+            .as_deref()
+            .unwrap_or("拖动节点 · 双击插入 · 方向键微调 · Shift ×5 · Delete 删除"),
+    );
+    notice.set_label_color(MUTED);
     notice.set_align(Align::Left | Align::Inside | Align::Wrap | Align::Clip);
     let mut more = MenuButton::default().with_label("更多");
     more.set_frame(FrameType::UpBox);
@@ -933,22 +1055,22 @@ pub fn run(
     style_button(&mut save, true);
     actions.fixed(&save, 134);
     actions.end();
-    root.fixed(&actions, 36);
+    dock.fixed(&actions, 35);
+    dock.end();
+    root.fixed(&dock, 86);
     root.end();
-    scroll.end();
     win.end();
-    win.resizable(&scroll);
-    let mut content = root.clone();
+    win.resizable(&root);
     scroll.resize_callback(move |s, x, y, w, h| {
-        let minimum = if UI_TEXT_SIZE.get() > 16 { 790 } else { 700 };
+        let minimum = 518;
         let width = if h < minimum {
             w - app::scrollbar_size()
         } else {
             w
         };
-        content.resize(x, y - s.yposition(), width, h.max(minimum));
+        workspace.resize(x, y - s.yposition(), width, h.max(minimum));
     });
-    win.size_range(980, 720, 0, 0);
+    win.size_range(minimum_width, minimum_height, 0, 0);
     win.set_callback(move |_| tx.send(Action::Close));
     let mut settings_window = Window::default()
         .with_size(780, 720)
@@ -1101,7 +1223,8 @@ pub fn run(
         d.set_text_size(text_size);
     }
     if settings.font_size > 12 {
-        win.resize(win.x(), win.y(), 1200, 940);
+        let (width, height) = fit(1200, 940);
+        win.resize(win.x(), win.y(), width, height);
     }
     win.show();
     platform::set_window_dark(win.raw_handle() as _, DARK.get().unwrap_or(false));
@@ -1154,10 +1277,10 @@ pub fn run(
                     }
                 }
                 WorkerEvent::Snapshot(s) => {
-                    let running_name = s.active.as_deref().unwrap_or("Global");
+                    let running_name = format!("运行：{}", s.active.as_deref().unwrap_or("Global"));
                     if running.label() != running_name {
-                        running.set_label(running_name);
-                        running.set_tooltip(running_name);
+                        running.set_label(&running_name);
+                        running.set_tooltip(&running_name);
                     }
                     let mode_label = format!("{}{}", if demo { "模拟 · " } else { "" }, s.mode);
                     if mode.label() != mode_label {
@@ -1364,7 +1487,8 @@ pub fn run(
                         d.set_text_size(size * 4 / 3);
                     }
                     if size > 12 {
-                        win.resize(win.x(), win.y(), 1200, 940);
+                        let (width, height) = fit(1200, 940);
+                        win.resize(win.x(), win.y(), width, height);
                     }
                     win.redraw();
                 }
@@ -1942,6 +2066,31 @@ fn preset_manager(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curve_hit_chooses_the_nearest_node_and_preserves_its_value() {
+        let plot = CurvePlot {
+            left: 45,
+            top: 20,
+            width: 347,
+            height: 220,
+        };
+        let points = [
+            Point {
+                temperature: 60,
+                duty: 43,
+            },
+            Point {
+                temperature: 61,
+                duty: 43,
+            },
+        ];
+        let x = plot.x(61);
+        let y = plot.y(43);
+        assert_eq!(plot.node_at(&points, x, y), Some(1));
+        assert_eq!(plot.point(x, y), (61, 43));
+        assert_eq!(plot.node_at(&points, x, y + 12), None);
+    }
 
     #[test]
     fn existing_widgets_follow_palette_and_font_changes() {
