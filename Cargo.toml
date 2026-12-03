@@ -1,6 +1,6 @@
 [package]
 name = "clevo-fan-control"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 description = "Native x64 Clevo fan controller"
 license = "Apache-2.0"
