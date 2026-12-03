@@ -38,6 +38,8 @@ const GRID: Color = Color::from_rgbi(20);
 const ACCENT: Color = Color::from_rgbi(21);
 const BORDER: Color = Color::from_rgbi(25);
 const DRAFT: Color = Color::from_rgbi(26);
+const FOCUS: Color = Color::from_rgbi(27);
+const BTN_SURFACE: Color = Color::from_rgbi(28);
 thread_local! {
     static LAST_APPEARANCE_CHECK: Cell<Option<Instant>> = const { Cell::new(None) };
     static UI_TEXT_SIZE: Cell<i32> = const { Cell::new(13) };
@@ -71,7 +73,7 @@ fn apply_theme(theme: Theme) {
         return;
     }
     let colors = if dark {
-        [0x202020, 0x272727, 0xe9e9e9, 0xb2b2b2, 0x343434, 0xaec4e2]
+        [0x1d1e22, 0x272727, 0xe9e9e9, 0xa2a9b5, 0x2f3138, 0x2b66d9]
     } else {
         [0xf4f6f8, 0xffffff, 0x202a38, 0x566476, 0xdce2e9, 0x245edb]
     };
@@ -88,9 +90,19 @@ fn apply_theme(theme: Theme) {
     }
     history::colors(dark);
     for (color, hex) in if dark {
-        [(BORDER, 0x434343), (DRAFT, 0xc2abdf)]
+        [
+            (BORDER, 0x353840),
+            (DRAFT, 0xb896e8),
+            (FOCUS, 0x6ea6ff),
+            (BTN_SURFACE, 0x2c2e34),
+        ]
     } else {
-        [(BORDER, 0xc9d2dd), (DRAFT, 0x694497)]
+        [
+            (BORDER, 0xcfd6e0),
+            (DRAFT, 0x694497),
+            (FOCUS, 0x245edb),
+            (BTN_SURFACE, 0xf6f8fa),
+        ]
     } {
         let (r, g, b) = rgb(hex);
         app::set_color(color, r, g, b);
@@ -197,12 +209,15 @@ fn label(text: &str) -> Frame {
     f.set_label_color(INK);
     f
 }
-fn control_frame(x: i32, y: i32, w: i32, h: i32, color: Color) {
+fn draw_panel_box(x: i32, y: i32, w: i32, h: i32, fill: Color, border: Color) {
     let radius = 4.min(w.min(h) / 2);
-    draw::set_draw_color(color);
+    draw::set_draw_color(fill);
     draw::draw_rounded_rectf(x, y, w, h, radius);
-    draw::set_draw_color(BORDER);
+    draw::set_draw_color(border);
     draw::draw_rounded_rect(x, y, w, h, radius);
+}
+fn control_frame(x: i32, y: i32, w: i32, h: i32, color: Color) {
+    draw_panel_box(x, y, w, h, color, BORDER);
 }
 fn install_control_style() {
     for frame in [
@@ -211,14 +226,32 @@ fn install_control_style() {
         FrameType::ThinUpBox,
         FrameType::ThinDownBox,
     ] {
-        app::set_frame_type_cb(frame, control_frame, 2, 2, 4, 4);
+        app::set_frame_type_cb(frame, control_frame, 1, 1, 2, 2);
     }
 }
+fn estimate_text_width(text: &str, size: i32) -> i32 {
+    let wide = size;
+    let narrow = (size * 6 + 5) / 10;
+    text.chars()
+        .map(|ch| if ch.is_ascii() { narrow } else { wide })
+        .sum()
+}
+fn draw_focus_ring(x: i32, y: i32, w: i32, h: i32) {
+    draw::set_draw_color(FOCUS);
+    draw::draw_rounded_rect(x + 1, y + 1, w - 2, h - 2, 3);
+}
+fn draw_chevron(x: i32, y: i32, w: i32, h: i32, color: Color) {
+    let cx = x + w - 13;
+    let cy = y + h / 2;
+    draw::set_draw_color(color);
+    draw::draw_line(cx - 4, cy - 2, cx, cy + 2);
+    draw::draw_line(cx, cy + 2, cx + 4, cy - 2);
+}
 fn style_button(b: &mut Button, primary: bool) {
-    let base = if primary { ACCENT } else { SURFACE };
+    let base = if primary { ACCENT } else { BTN_SURFACE };
     b.set_frame(FrameType::UpBox);
     b.set_color(base);
-    b.set_label_color(if primary { SURFACE } else { INK });
+    b.set_label_color(if primary { Color::White } else { INK });
     b.set_selection_color(base);
     b.handle(move |b, event| {
         match event {
@@ -230,6 +263,74 @@ fn style_button(b: &mut Button, primary: bool) {
                 b.set_color(base);
                 b.redraw();
             }
+            _ => {}
+        }
+        false
+    });
+}
+fn style_force_button(b: &mut Button, active: Rc<Cell<bool>>) {
+    let hovered = Rc::new(Cell::new(false));
+    let draw_hover = hovered.clone();
+    let draw_active = active.clone();
+    b.set_frame(FrameType::FlatBox);
+    b.set_label_type(LabelType::None);
+    b.draw(move |w| {
+        let (x, y, width, height) = (w.x(), w.y(), w.w(), w.h());
+        let is_active = draw_active.get();
+        let enabled = w.active_r();
+        let fill = if is_active {
+            Color::color_average(
+                history::TEMP,
+                PAPER,
+                if draw_hover.get() { 0.28 } else { 0.20 },
+            )
+        } else if enabled && draw_hover.get() {
+            BTN_SURFACE.lighter()
+        } else {
+            BTN_SURFACE
+        };
+        let border = if is_active {
+            history::TEMP
+        } else if draw_hover.get() && enabled {
+            Color::color_average(history::TEMP, BORDER, 0.5)
+        } else {
+            BORDER
+        };
+        draw::push_clip(x, y, width, height);
+        draw_panel_box(x, y, width, height, fill, border);
+        let dot = 7;
+        let dot_x = x + 11;
+        let dot_y = y + (height - dot) / 2;
+        draw::set_draw_color(if enabled { history::TEMP } else { MUTED });
+        draw::draw_pie(dot_x, dot_y, dot, dot, 0., 360.);
+        draw::set_font(w.label_font(), w.label_size());
+        draw::set_draw_color(if !enabled {
+            MUTED
+        } else if is_active {
+            INK
+        } else {
+            history::TEMP
+        });
+        draw::draw_text2(
+            &w.label(),
+            dot_x + dot + 6,
+            y,
+            (width - (dot_x - x + dot + 14)).max(1),
+            height,
+            Align::Center | Align::Inside | Align::Clip,
+        );
+        if w.has_focus() && enabled {
+            draw_focus_ring(x, y, width, height);
+        }
+        draw::pop_clip();
+    });
+    b.handle(move |w, event| {
+        match event {
+            Event::Enter | Event::Leave => {
+                hovered.set(event == Event::Enter);
+                w.redraw();
+            }
+            Event::Focus | Event::Unfocus => w.redraw(),
             _ => {}
         }
         false
@@ -249,37 +350,51 @@ fn chart_heading(title: &str, detail: &str) -> Flex {
     detail.set_align(Align::Right | Align::Inside);
     detail.set_label_color(MUTED);
     row.end();
-    row.fixed(&detail, 220);
+    row.fixed(&detail, 230);
     row
 }
-fn status_tag(text: &str) -> Frame {
+fn status_tag(text: &str, dot: Option<Rc<Cell<Color>>>, text_color: Color) -> Frame {
     let mut tag = Frame::default().with_label(text);
     tag.set_label_type(LabelType::None);
     tag.set_frame(FrameType::FlatBox);
     tag.set_color(SURFACE);
-    tag.draw(|w| {
+    tag.draw(move |w| {
         let text = w.label();
+        draw::push_clip(w.x(), w.y(), w.w(), w.h());
+        draw::draw_rect_fill(w.x(), w.y(), w.w(), w.h(), SURFACE);
+        if text.is_empty() {
+            draw::pop_clip();
+            return;
+        }
         draw::set_font(w.label_font(), w.label_size());
         let (text_width, text_height) = draw::measure(&text, false);
-        let width = (text_width + 14).min(w.w());
-        let height = (text_height + 4).min(w.h());
+        let dot_extra = if dot.is_some() { 13 } else { 0 };
+        let width = (text_width + 16 + dot_extra).min(w.w());
+        let height = (text_height + 6).clamp(22, w.h());
         let x = w.x();
         let y = w.y() + (w.h() - height) / 2;
-        draw::set_draw_color(PAPER);
-        draw::draw_rounded_rectf(x, y, width, height, 4);
-        draw::set_draw_color(INK);
+        draw_panel_box(x, y, width, height, PAPER, BORDER);
+        let mut text_x = x + 8;
+        if let Some(dot_color) = &dot {
+            let d = 6;
+            draw::set_draw_color(dot_color.get());
+            draw::draw_pie(text_x, y + (height - d) / 2, d, d, 0., 360.);
+            text_x += d + 6;
+        }
+        draw::set_draw_color(text_color);
         draw::draw_text2(
             &text,
-            x + 7,
+            text_x,
             y,
-            width - 14,
+            (width - (text_x - x) - 7).max(1),
             height,
             Align::Left | Align::Inside | Align::Clip,
         );
+        draw::pop_clip();
     });
     tag
 }
-fn style_profile_choice(choice: &mut Choice) {
+fn style_choice(choice: &mut Choice) {
     choice.set_color(PAPER);
     choice.set_text_color(INK);
     let hovered = Rc::new(Cell::new(false));
@@ -288,29 +403,25 @@ fn style_profile_choice(choice: &mut Choice) {
         let (x, y, width, height) = (w.x(), w.y(), w.w(), w.h());
         let active = w.active_r();
         let fill = if active && draw_hover.get() {
-            SURFACE.lighter()
+            Color::color_average(PAPER, SURFACE, 0.5)
         } else {
             PAPER
         };
         draw::push_clip(x, y, width, height);
-        control_frame(x, y, width, height, fill);
+        draw_panel_box(x, y, width, height, fill, BORDER);
         draw::set_draw_color(if active { INK } else { MUTED });
         draw::set_font(Font::Helvetica, w.text_size());
         draw::draw_text2(
             w.choice().as_deref().unwrap_or(""),
-            x + 7,
+            x + 8,
             y,
-            width - 26,
+            (width - 28).max(1),
             height,
             Align::Left | Align::Inside | Align::Clip,
         );
-        let arrow_x = x + width - 13;
-        let arrow_y = y + height / 2;
-        draw::draw_line(arrow_x - 4, arrow_y - 2, arrow_x, arrow_y + 2);
-        draw::draw_line(arrow_x, arrow_y + 2, arrow_x + 4, arrow_y - 2);
+        draw_chevron(x, y, width, height, if active { MUTED } else { BORDER });
         if w.has_focus() && active {
-            draw::set_draw_color(ACCENT);
-            draw::draw_rounded_rect(x + 1, y + 1, width - 2, height - 2, 3);
+            draw_focus_ring(x, y, width, height);
         }
         draw::pop_clip();
     });
@@ -326,52 +437,100 @@ fn style_profile_choice(choice: &mut Choice) {
         false
     });
 }
+fn style_menu_button(menu: &mut MenuButton) {
+    menu.set_frame(FrameType::FlatBox);
+    menu.set_color(BTN_SURFACE);
+    menu.set_label_color(INK);
+    let hovered = Rc::new(Cell::new(false));
+    let draw_hover = hovered.clone();
+    menu.draw(move |w| {
+        let (x, y, width, height) = (w.x(), w.y(), w.w(), w.h());
+        let active = w.active_r();
+        let fill = if active && draw_hover.get() {
+            BTN_SURFACE.lighter()
+        } else {
+            BTN_SURFACE
+        };
+        draw::push_clip(x, y, width, height);
+        draw_panel_box(x, y, width, height, fill, BORDER);
+        draw::set_draw_color(if active { INK } else { MUTED });
+        draw::set_font(w.label_font(), w.label_size());
+        draw::draw_text2(
+            &w.label(),
+            x + 9,
+            y,
+            (width - 28).max(1),
+            height,
+            Align::Left | Align::Inside | Align::Clip,
+        );
+        draw_chevron(x, y, width, height, if active { MUTED } else { BORDER });
+        if w.has_focus() && active {
+            draw_focus_ring(x, y, width, height);
+        }
+        draw::pop_clip();
+    });
+    menu.handle(move |w, event| {
+        match event {
+            Event::Enter | Event::Leave => {
+                hovered.set(event == Event::Enter);
+                w.redraw();
+            }
+            Event::Focus | Event::Unfocus => w.redraw(),
+            _ => {}
+        }
+        false
+    });
+}
 fn metric(caption: &str, unit: &'static str, color: Color, divider: bool) -> Frame {
     let mut frame = Frame::default().with_label("—");
-    // FLTK draws the base box before the callback. Keep its background and draw the text once.
+    // Suppress FLTK's default label pass and draw caption, value, and unit once.
     frame.set_label_type(LabelType::None);
     frame.set_frame(FrameType::FlatBox);
     frame.set_color(PAPER);
     let caption = caption.to_owned();
     frame.draw(move |w| {
+        draw::push_clip(w.x(), w.y(), w.w(), w.h());
+        draw::draw_rect_fill(w.x(), w.y(), w.w(), w.h(), PAPER);
         if divider {
             draw::set_draw_color(BORDER);
-            draw::draw_line(w.x(), w.y() + 4, w.x(), w.y() + w.h() - 5);
+            draw::draw_line(w.x(), w.y() + 10, w.x(), w.y() + w.h() - 10);
         }
         let size = UI_TEXT_SIZE.get().clamp(11, 16);
-        draw::set_font(Font::Helvetica, size);
+        let cap_size = (size - 1).max(10);
+        draw::set_font(Font::Helvetica, cap_size);
         draw::set_draw_color(MUTED);
         draw::draw_text2(
             &caption,
-            w.x() + 10,
-            w.y() + 6,
-            w.w() - 20,
-            size + 4,
-            Align::Left | Align::Inside,
+            w.x() + 12,
+            w.y() + 8,
+            (w.w() - 20).max(1),
+            cap_size + 4,
+            Align::Left | Align::Inside | Align::Clip,
         );
         let value = w.label();
-        let y = w.y() + 6 + size;
-        draw::set_font(Font::CourierBold, size + 6);
+        let val_y = w.y() + 12 + cap_size;
+        draw::set_font(Font::HelveticaBold, size + 7);
         let value_width = draw::measure(&value, false).0;
         draw::set_draw_color(color);
         draw::draw_text2(
             &value,
-            w.x() + 10,
-            y,
-            w.w() - 20,
+            w.x() + 12,
+            val_y,
+            (w.w() - 20).max(1),
             size + 12,
-            Align::Left | Align::Inside,
+            Align::Left | Align::Inside | Align::Clip,
         );
-        draw::set_font(Font::Helvetica, size - 1);
+        draw::set_font(Font::Helvetica, cap_size);
         draw::set_draw_color(MUTED);
         draw::draw_text2(
             unit,
-            w.x() + 14 + value_width,
-            y + 3,
-            (w.w() - 22 - value_width).max(1),
-            size + 12,
-            Align::Left | Align::Inside,
+            w.x() + 16 + value_width,
+            val_y + 4,
+            (w.w() - 24 - value_width).max(1),
+            size + 10,
+            Align::Left | Align::Inside | Align::Clip,
         );
+        draw::pop_clip();
     });
     frame
 }
@@ -381,51 +540,157 @@ fn button(text: &str, action: Action, tx: app::Sender<Action>) -> Button {
     b.set_callback(move |_| tx.send(action));
     b
 }
-fn spin(min: f64, max: f64, val: f64, action: Action, tx: app::Sender<Action>) -> Spinner {
-    let mut s = Spinner::default();
-    s.set_color(SURFACE);
+fn style_spinner(s: &mut Spinner) {
+    s.set_frame(FrameType::NoBox);
+    s.set_color(PAPER);
     s.set_text_color(INK);
     s.set_selection_color(ACCENT);
-    s.set_range(min, max);
-    s.set_step(1.);
-    s.set_value(val);
-    s.set_callback(move |_| tx.send(action));
-    s
-}
-fn node_field(
-    name: &str,
-    (min, max, value): (f64, f64, f64),
-    channel: usize,
-    tx: app::Sender<Action>,
-) -> Spinner {
-    let mut row = Flex::default().row();
-    let mut caption = label(name);
-    caption.set_label_color(MUTED);
-    row.fixed(&caption, if name == "节点" { 41 } else { 25 });
-    let mut field = spin(min, max, value, Action::Numeric(channel), tx);
-    field.set_frame(FrameType::ThinUpBox);
-    field.set_color(PAPER);
-    if let Some(group) = field.as_group() {
+    s.set_label_color(MUTED);
+    if let Some(group) = s.as_group() {
         for i in 0..group.children() {
             if let Some(mut widget) = group.child(i) {
                 widget.set_frame(FrameType::FlatBox);
-                widget.set_color(PAPER);
+                widget.set_color(if i == 0 { PAPER } else { BTN_SURFACE });
             }
         }
     }
-    row.end();
-    field
+    s.handle(|w, event| {
+        if matches!(
+            event,
+            Event::Enter | Event::Move | Event::Leave | Event::Focus | Event::Unfocus
+        ) && let Some(group) = w.as_group()
+        {
+            let (mx, my) = (app::event_x(), app::event_y());
+            let inside_screen = matches!(event, Event::Enter | Event::Move);
+            for i in 1..=2 {
+                if let Some(mut btn) = group.child(i) {
+                    let over = inside_screen
+                        && w.active_r()
+                        && mx >= btn.x()
+                        && mx < btn.x() + btn.w()
+                        && my >= btn.y()
+                        && my < btn.y() + btn.h();
+                    let desired = if over {
+                        BTN_SURFACE.lighter()
+                    } else {
+                        BTN_SURFACE
+                    };
+                    if btn.color() != desired {
+                        btn.set_color(desired);
+                        btn.redraw();
+                    }
+                }
+            }
+            if matches!(event, Event::Focus | Event::Unfocus) {
+                w.redraw();
+            }
+        }
+        false
+    });
+    s.draw(|w| {
+        let (x, y, width, height) = (w.x(), w.y(), w.w(), w.h());
+        let focused = w.has_focus()
+            || w.as_group()
+                .and_then(|g| g.child(0))
+                .is_some_and(|c| c.has_focus());
+        if let Some(btn) = w.as_group().and_then(|g| g.child(1)) {
+            draw::set_draw_color(BORDER);
+            draw::draw_line(btn.x(), y + 1, btn.x(), y + height - 2);
+            draw::draw_line(btn.x(), y + height / 2, x + width - 2, y + height / 2);
+        }
+        draw::set_draw_color(if focused && w.active_r() {
+            FOCUS
+        } else {
+            BORDER
+        });
+        draw::draw_rounded_rect(x, y, width, height, 4);
+    });
 }
-fn checkbox(text: &str, val: bool) -> CheckButton {
-    let mut b = CheckButton::default().with_label(text);
-    b.set_down_frame(FrameType::DownBox);
-    b.set_color(SURFACE);
+fn spin(min: f64, max: f64, val: f64, action: Action, tx: app::Sender<Action>) -> Spinner {
+    let mut s = Spinner::default();
+    s.set_range(min, max);
+    s.set_step(1.);
+    s.set_value(val);
+    style_spinner(&mut s);
+    s.set_callback(move |_| tx.send(action));
+    s
+}
+fn style_checkbox(b: &mut CheckButton, bg: Color) {
+    b.set_label_type(LabelType::None);
+    b.set_frame(FrameType::NoBox);
+    b.set_down_frame(FrameType::NoBox);
+    b.set_color(bg);
     b.set_selection_color(ACCENT);
+    let hovered = Rc::new(Cell::new(false));
+    let draw_hover = hovered.clone();
+    b.draw(move |w| {
+        let (x, y, width, height) = (w.x(), w.y(), w.w(), w.h());
+        let active = w.active_r();
+        let checked = w.value();
+        let size = w.label_size().clamp(11, 18);
+        let box_sz = (size + 2).clamp(13, 18);
+        let bx = x + 2;
+        let by = y + (height - box_sz) / 2;
+        draw::push_clip(x, y, width, height);
+        draw::draw_rect_fill(x, y, width, height, bg);
+        if checked {
+            let fill = if active { ACCENT } else { MUTED };
+            draw_panel_box(bx, by, box_sz, box_sz, fill, fill);
+            draw::set_draw_color(Color::White);
+            draw::set_line_style(draw::LineStyle::Solid, 2);
+            let x1 = bx + box_sz * 22 / 100;
+            let y1 = by + box_sz * 52 / 100;
+            let x2 = bx + box_sz * 44 / 100;
+            let y2 = by + box_sz * 74 / 100;
+            let x3 = bx + box_sz * 78 / 100;
+            let y3 = by + box_sz * 28 / 100;
+            draw::draw_line(x1, y1, x2, y2);
+            draw::draw_line(x2, y2, x3, y3);
+            draw::set_line_style(draw::LineStyle::Solid, 0);
+        } else {
+            let border = if active && draw_hover.get() {
+                MUTED
+            } else {
+                BORDER
+            };
+            draw_panel_box(bx, by, box_sz, box_sz, PAPER, border);
+        }
+        if w.has_focus() && active {
+            draw::set_draw_color(FOCUS);
+            draw::draw_rounded_rect(bx - 2, by - 2, box_sz + 4, box_sz + 4, 4);
+        }
+        draw::set_font(w.label_font(), w.label_size());
+        draw::set_draw_color(if active { INK } else { MUTED });
+        draw::draw_text2(
+            &w.label(),
+            bx + box_sz + 7,
+            y,
+            (width - (bx - x + box_sz + 9)).max(1),
+            height,
+            Align::Left | Align::Inside | Align::Clip,
+        );
+        draw::pop_clip();
+    });
+    b.handle(move |w, event| {
+        match event {
+            Event::Enter | Event::Leave => {
+                hovered.set(event == Event::Enter);
+                w.redraw();
+            }
+            Event::Focus | Event::Unfocus | Event::Push | Event::Released => w.redraw(),
+            _ => {}
+        }
+        false
+    });
+}
+fn checkbox(text: &str, val: bool, bg: Color) -> CheckButton {
+    let mut b = CheckButton::default().with_label(text);
     b.set_value(val);
+    style_checkbox(&mut b, bg);
     b
 }
-fn check(text: &str, val: bool, action: Action, tx: app::Sender<Action>) -> CheckButton {
-    let mut b = checkbox(text, val);
+fn check(text: &str, val: bool, bg: Color, action: Action, tx: app::Sender<Action>) -> CheckButton {
+    let mut b = checkbox(text, val, bg);
     b.set_callback(move |_| tx.send(action));
     b
 }
@@ -440,21 +705,21 @@ fn apply_font(group: &mut Group, size: i32) {
     }
 }
 fn hover_box(w: &Frame, x: i32, y: i32, text: &str) {
-    draw::set_font(Font::Helvetica, UI_TEXT_SIZE.get().clamp(12, 16));
+    draw::set_font(Font::Helvetica, UI_TEXT_SIZE.get().clamp(11, 16));
     let (tw, th) = draw::measure(text, false);
-    let width = tw + 16;
+    let width = tw + 18;
     let height = th + 12;
     let x = if x + 14 + width <= w.x() + w.w() {
         x + 14
     } else {
         x - width - 14
     }
-    .max(w.x());
-    let y = (y - height - 10).clamp(w.y(), (w.y() + w.h() - height).max(w.y()));
+    .max(w.x() + 2);
+    let y = (y - height - 10).clamp(w.y() + 2, (w.y() + w.h() - height - 2).max(w.y() + 2));
     draw::push_clip(w.x(), w.y(), w.w(), w.h());
     control_frame(x, y, width, height, SURFACE);
     draw::set_draw_color(INK);
-    draw::draw_text2(text, x + 8, y + 6, tw, th, Align::Left | Align::Inside);
+    draw::draw_text2(text, x + 9, y + 6, tw, th, Align::Left | Align::Inside);
     draw::pop_clip();
 }
 struct CurvePlot {
@@ -466,17 +731,17 @@ struct CurvePlot {
 impl CurvePlot {
     fn new(w: &Frame) -> Self {
         Self {
-            left: w.x() + 45,
-            top: w.y() + 20,
-            width: w.w() - 65,
-            height: w.h() - 52,
+            left: w.x() + 44,
+            top: w.y() + 24,
+            width: w.w() - 62,
+            height: w.h() - 56,
         }
     }
     fn x(&self, temp: i32) -> i32 {
-        self.left + ((temp - 30) * self.width + 35) / 70
+        self.left + (f64::from(temp - 30) * f64::from(self.width) / 70.0).round() as i32
     }
     fn y(&self, duty: i32) -> i32 {
-        self.top + ((100 - duty) * self.height + 50) / 100
+        self.top + (f64::from(100 - duty) * f64::from(self.height) / 100.0).round() as i32
     }
     fn point(&self, x: i32, y: i32) -> (i32, i32) {
         let temp = 30.0 + f64::from(x - self.left) * 70.0 / f64::from(self.width.max(1));
@@ -499,6 +764,17 @@ impl CurvePlot {
             .map(|(_, index)| index)
     }
 }
+fn draw_area_segment(x0: i32, y0: i32, x1: i32, y1: i32, bottom: i32) {
+    if x1 <= x0 {
+        return;
+    }
+    draw::begin_polygon();
+    draw::vertex(f64::from(x0), f64::from(y0));
+    draw::vertex(f64::from(x1), f64::from(y1));
+    draw::vertex(f64::from(x1), f64::from(bottom));
+    draw::vertex(f64::from(x0), f64::from(bottom));
+    draw::end_polygon();
+}
 fn canvas(ch: usize, editor: Rc<RefCell<Editor>>) -> Frame {
     let mut f = Frame::default();
     f.set_frame(FrameType::FlatBox);
@@ -507,6 +783,7 @@ fn canvas(ch: usize, editor: Rc<RefCell<Editor>>) -> Frame {
     let draw_hover = hover.clone();
     let e = editor.clone();
     f.draw(move |w| {
+        draw::push_clip(w.x(), w.y(), w.w(), w.h());
         control_frame(w.x(), w.y(), w.w(), w.h(), PAPER);
         let plot = CurvePlot::new(w);
         let CurvePlot {
@@ -516,56 +793,108 @@ fn canvas(ch: usize, editor: Rc<RefCell<Editor>>) -> Frame {
             height,
         } = plot;
         if width <= 0 || height <= 0 {
+            draw::pop_clip();
             return;
         }
         let px = |v| plot.x(v);
         let py = |v| plot.y(v);
-        draw::set_font(Font::Helvetica, UI_TEXT_SIZE.get().clamp(12, 16));
+        let e = e.borrow();
+        let points = e.curve(ch);
+        let bottom = t + height;
+        let area_fill = Color::color_average(DRAFT, PAPER, 0.10);
+        draw::push_clip(l, t, width + 1, height + 1);
+        draw::set_draw_color(area_fill);
+        draw_area_segment(
+            px(30),
+            py(points[0].duty),
+            px(points[0].temperature),
+            py(points[0].duty),
+            bottom,
+        );
+        for p in points.windows(2) {
+            if e.draft.linear {
+                draw_area_segment(
+                    px(p[0].temperature),
+                    py(p[0].duty),
+                    px(p[1].temperature),
+                    py(p[1].duty),
+                    bottom,
+                );
+            } else {
+                draw_area_segment(
+                    px(p[0].temperature),
+                    py(p[0].duty),
+                    px(p[1].temperature),
+                    py(p[0].duty),
+                    bottom,
+                );
+            }
+        }
+        let last = points.last().unwrap();
+        draw_area_segment(
+            px(last.temperature),
+            py(last.duty),
+            px(100),
+            py(last.duty),
+            bottom,
+        );
+        draw::pop_clip();
+        let text_size = UI_TEXT_SIZE.get().clamp(11, 16);
+        draw::set_font(Font::Helvetica, (text_size - 1).max(11));
+        let subtle_grid = Color::color_average(GRID, PAPER, 0.72);
         for temp in (30..=100).step_by(10) {
-            draw::set_draw_color(GRID);
-            draw::draw_line(px(temp), t, px(temp), t + height);
+            draw::set_draw_color(subtle_grid);
+            draw::draw_line(px(temp), t, px(temp), bottom);
             draw::set_draw_color(MUTED);
             draw::draw_text2(
                 &temp.to_string(),
-                px(temp) - 15,
-                t + height + 8,
-                30,
+                px(temp) - 16,
+                bottom + 6,
+                32,
                 20,
-                Align::Center,
+                Align::Center | Align::Inside,
             );
         }
         for duty in (0..=100).step_by(25) {
-            draw::set_draw_color(GRID);
+            draw::set_draw_color(subtle_grid);
             draw::draw_line(l, py(duty), l + width, py(duty));
             draw::set_draw_color(MUTED);
             draw::draw_text2(
                 &duty.to_string(),
-                w.x() + 2,
-                py(duty) - 8,
-                35,
-                16,
-                Align::Right,
+                w.x() + 4,
+                py(duty) - 10,
+                34,
+                20,
+                Align::Right | Align::Inside,
             );
         }
-        let e = e.borrow();
         if let Some(temp) = e.temps[ch] {
             let x = px(temp.clamp(30, 100));
             draw::set_draw_color(history::TEMP);
             draw::set_line_style(draw::LineStyle::Dash, 1);
-            draw::draw_line(x, t, x, t + height);
+            draw::draw_line(x, t, x, bottom);
             draw::set_line_style(draw::LineStyle::Solid, 0);
             let caption = format!("{temp} °C");
-            let caption_width = draw::measure(&caption, false).0.min(width);
+            let pill_w = (draw::measure(&caption, false).0 + 12).min(width);
+            let pill_x = (x - pill_w / 2).clamp(l, l + width - pill_w);
+            draw_panel_box(
+                pill_x,
+                w.y() + 4,
+                pill_w,
+                17,
+                Color::color_average(history::TEMP, PAPER, 0.16),
+                history::TEMP,
+            );
+            draw::set_draw_color(history::TEMP);
             draw::draw_text2(
                 &caption,
-                (x - caption_width / 2).clamp(l, l + width - caption_width),
-                w.y() + 1,
-                caption_width,
+                pill_x,
+                w.y() + 4,
+                pill_w,
                 17,
-                Align::Center,
+                Align::Center | Align::Inside,
             );
         }
-        let points = e.curve(ch);
         draw::set_draw_color(DRAFT);
         draw::set_line_style(draw::LineStyle::Solid, 2);
         draw::draw_line(
@@ -597,35 +926,41 @@ fn canvas(ch: usize, editor: Rc<RefCell<Editor>>) -> Frame {
                 );
             }
         }
-        let last = points.last().unwrap();
         draw::draw_line(px(last.temperature), py(last.duty), px(100), py(last.duty));
         draw::set_line_style(draw::LineStyle::Solid, 0);
+        let hovered_node = draw_hover
+            .get()
+            .and_then(|(mx, my)| plot.node_at(points, w.x() + mx, w.y() + my));
         for (i, p) in points.iter().enumerate() {
             let (x, y) = (px(p.temperature), py(p.duty));
-            let r = if e.selection[ch] == i { 6 } else { 3 };
+            let selected = e.selection[ch] == i;
+            if hovered_node == Some(i) && !selected {
+                draw::set_draw_color(Color::color_average(DRAFT, PAPER, 0.45));
+                draw::draw_pie(x - 6, y - 6, 12, 12, 0., 360.);
+            }
+            let r = if selected { 6 } else { 4 };
             draw::set_draw_color(DRAFT);
             draw::draw_pie(x - r, y - r, 2 * r, 2 * r, 0., 360.);
-            if e.selection[ch] == i {
+            if selected {
                 draw::set_draw_color(PAPER);
                 draw::draw_pie(x - 3, y - 3, 6, 6, 0., 360.);
             }
         }
         if w.has_focus() {
-            draw::set_draw_color(ACCENT);
-            draw::draw_rect(w.x() + 1, w.y() + 1, w.w() - 2, w.h() - 2);
+            draw_focus_ring(w.x(), w.y(), w.w(), w.h());
         }
-        if let Some((mx, my)) = draw_hover.get() {
-            let (mx, my) = (w.x() + mx, w.y() + my);
-            if let Some(i) = plot.node_at(points, mx, my) {
-                let p = &points[i];
-                hover_box(
-                    w,
-                    mx,
-                    my,
-                    &format!("节点 {}\n{} °C\n{} %", i + 1, p.temperature, p.duty),
-                );
-            }
+        if let Some((mx, my)) = draw_hover.get()
+            && let Some(i) = hovered_node
+        {
+            let p = &points[i];
+            hover_box(
+                w,
+                w.x() + mx,
+                w.y() + my,
+                &format!("节点 {} · {} °C → {} %", i + 1, p.temperature, p.duty),
+            );
         }
+        draw::pop_clip();
     });
     let mut dragging = false;
     f.handle(move |w, event| {
@@ -874,39 +1209,63 @@ pub fn run(
     root.set_pad(0);
 
     let mut header = Flex::default().row();
-    header.set_margin(8);
+    header.set_margin(9);
     header.set_pad(8);
     header.set_color(SURFACE);
     header.set_frame(FrameType::FlatBox);
-    let mut running = status_tag("运行：—");
-    let mut mode = status_tag(if demo {
+    let init_size = settings.font_size * 4 / 3;
+    let tag_width =
+        |text: &str, extra: i32, size: i32| (estimate_text_width(text, size) + extra).min(240);
+    let mut running = status_tag("运行：—", None, INK);
+    header.fixed(&running, tag_width("运行：—", 22, init_size));
+    let mode_dot = Rc::new(Cell::new(MUTED));
+    let init_mode = if demo {
         "模拟 · 正在启动…"
     } else {
         "正在连接硬件…"
-    });
-    header.fixed(&mode, 156);
-    let caption = section("编辑：");
-    header.fixed(&caption, 52);
+    };
+    let mut mode = status_tag(init_mode, Some(mode_dot.clone()), INK);
+    header.fixed(&mode, tag_width(init_mode, 34, init_size));
+    let edit_caption = section("编辑：");
+    header.fixed(&edit_caption, estimate_text_width("编辑：", init_size) + 6);
     let mut choice = Choice::default();
-    style_profile_choice(&mut choice);
-    header.fixed(&choice, 134);
+    style_choice(&mut choice);
+    header.fixed(&choice, (init_size * 10).max(128));
     let manager = button("管理预设", Action::Presets, tx);
-    header.fixed(&manager, 88);
-    let mut draft_status = label("");
-    draft_status.set_label_color(DRAFT);
-    header.fixed(&draft_status, 86);
-    let auto = check("自动匹配进程", settings.auto_switch, Action::Auto, tx);
-    header.fixed(&auto, 126);
+    header.fixed(&manager, tag_width("管理预设", 28, init_size));
+    let mut draft_status = status_tag("", None, DRAFT);
+    draft_status.hide();
+    header.fixed(&draft_status, 0);
+    let auto = check(
+        "自动匹配进程",
+        settings.auto_switch,
+        SURFACE,
+        Action::Auto,
+        tx,
+    );
+    header.fixed(&auto, tag_width("自动匹配进程", 34, init_size));
+    Frame::default();
     let settings_button = button("设置", Action::Settings, tx);
-    header.fixed(&settings_button, 53);
+    header.fixed(
+        &settings_button,
+        (estimate_text_width("设置", init_size) + 34).max(60),
+    );
     let about = button("关于", Action::About, tx);
-    header.fixed(&about, 53);
+    header.fixed(
+        &about,
+        (estimate_text_width("关于", init_size) + 34).max(60),
+    );
     header.end();
-    root.fixed(&header, 44);
+    root.fixed(&header, 46);
+
+    let mut header_divider = Frame::default();
+    header_divider.set_frame(FrameType::FlatBox);
+    header_divider.set_color(BORDER);
+    root.fixed(&header_divider, 1);
 
     let mut scroll = Scroll::default();
     scroll.set_type(ScrollType::Vertical);
-    let mut workspace = Flex::default().with_size(win.w(), win.h() - 176).row();
+    let mut workspace = Flex::default().with_size(win.w(), win.h() - 190).row();
     workspace.set_margin(12);
     workspace.set_pad(10);
     let history = Rc::new(RefCell::new(history::History::new(settings.history_points)));
@@ -914,20 +1273,22 @@ pub fn run(
     let mut canvases = vec![];
     let mut readings = vec![];
     let mut numbers = vec![];
+    let mut curve_details = vec![];
 
     for (ch, name) in ["CPU", "GPU"].into_iter().enumerate() {
         let mut channel = Flex::default().column();
         channel.set_frame(FrameType::ThinUpBox);
         channel.set_color(SURFACE);
         channel.set_margin(10);
-        channel.set_pad(6);
-        let heading = chart_heading(name, "");
-        channel.fixed(&heading, 24);
+        channel.set_pad(7);
+        let heading = chart_heading(name, "实时监控与调速策略");
+        channel.fixed(&heading, 22);
 
         let mut telemetry = Flex::default().row();
         telemetry.set_frame(FrameType::ThinUpBox);
         telemetry.set_color(PAPER);
-        telemetry.set_margin(2);
+        telemetry.set_margin(1);
+        telemetry.set_pad(0);
         let metrics = [
             metric("温度", "°C", history::TEMP, false),
             metric("实际占空比", "%", history::DUTY, true),
@@ -938,50 +1299,71 @@ pub fn run(
         target.set_tooltip("由当前运行配置计算（曲线编辑区显示草稿）");
         readings.push(metrics);
         telemetry.end();
-        channel.fixed(&telemetry, 52);
+        channel.fixed(&telemetry, 60);
 
         let heading = chart_heading("曲线编辑", "温度 °C → 占空比 %");
-        channel.fixed(&heading, 24);
+        if let Some(detail) = heading.child(1) {
+            curve_details.push(detail);
+        }
+        channel.fixed(&heading, 22);
         canvases.push(canvas(ch, editor.clone()));
         let mut node_bar = Flex::default().row();
-        node_bar.set_pad(5);
-        let mut node = node_field("节点", (1., 16., 1.), ch, tx);
+        node_bar.set_pad(3);
+        let mut node_lbl = label("节点");
+        node_lbl.set_label_color(MUTED);
+        node_bar.fixed(&node_lbl, 29);
+        let mut node = spin(1., 16., 1., Action::Numeric(ch), tx);
         node.set_tooltip("选中节点编号");
-        let mut temp = node_field("°C", (30., 100., 45.), ch, tx);
+        node_bar.fixed(&node, 54);
+        let mut temp = spin(30., 100., 45., Action::Numeric(ch), tx);
         temp.set_tooltip("节点温度（°C）");
-        let mut duty = node_field("%", (0., 100., 40.), ch, tx);
+        node_bar.fixed(&temp, 58);
+        let mut temp_unit = label("°C");
+        temp_unit.set_label_color(MUTED);
+        node_bar.fixed(&temp_unit, 19);
+        let mut duty = spin(0., 100., 40., Action::Numeric(ch), tx);
         duty.set_tooltip("节点占空比（%）");
+        node_bar.fixed(&duty, 58);
+        let mut duty_unit = label("%");
+        duty_unit.set_label_color(MUTED);
+        node_bar.fixed(&duty_unit, 15);
+        Frame::default();
         let add = button("添加", Action::Node(ch, 1), tx);
         node_bar.fixed(&add, 48);
         let delete = button("删除", Action::Node(ch, -1), tx);
         node_bar.fixed(&delete, 48);
         let reset = button("重置曲线", Action::Node(ch, 0), tx);
-        node_bar.fixed(&reset, 85);
+        node_bar.fixed(&reset, 74);
         node_bar.end();
-        channel.fixed(&node_bar, 28);
+        channel.fixed(&node_bar, 30);
         numbers.push((node, temp, duty));
 
         let heading = chart_heading("采样历史", "只读");
-        channel.fixed(&heading, 24);
+        channel.fixed(&heading, 22);
         let chart = history::chart(ch, history.clone());
-        channel.fixed(&chart, 156);
+        channel.fixed(&chart, 162);
         history_canvases.push(chart);
         channel.end();
     }
     workspace.end();
     scroll.end();
 
+    let mut dock_divider = Frame::default();
+    dock_divider.set_frame(FrameType::FlatBox);
+    dock_divider.set_color(BORDER);
+    root.fixed(&dock_divider, 1);
+
     let mut dock = Flex::default().column();
     dock.set_frame(FrameType::FlatBox);
     dock.set_color(SURFACE);
-    dock.set_margin(8);
-    dock.set_pad(6);
+    dock.set_margin(10);
+    dock.set_pad(8);
     let mut controls = Flex::default().row();
     controls.set_pad(8);
     let heading = section("控制设置");
-    controls.fixed(&heading, 86);
-    let caption = label("温度滞回（°C）");
-    controls.fixed(&caption, 128);
+    controls.fixed(&heading, 66);
+    let caption = label("温度滞回");
+    controls.fixed(&caption, 58);
     let transition = spin(
         0.,
         10.,
@@ -989,9 +1371,11 @@ pub fn run(
         Action::Edit,
         tx,
     );
-    controls.fixed(&transition, 59);
-    let caption = label("冷却至低于（°C）");
-    controls.fixed(&caption, 144);
+    controls.fixed(&transition, 60);
+    let unit = label("°C");
+    controls.fixed(&unit, 20);
+    let caption = label("冷却至低于");
+    controls.fixed(&caption, 72);
     let threshold = spin(
         0.,
         100.,
@@ -999,27 +1383,51 @@ pub fn run(
         Action::Edit,
         tx,
     );
-    controls.fixed(&threshold, 61);
-    let lin = check("线性插值", settings.global.linear, Action::Edit, tx);
-    let soft = check("平滑调速", settings.global.soft_control, Action::Edit, tx);
-    let take = check("软件接管", settings.global.take_over, Action::Takeover, tx);
+    controls.fixed(&threshold, 62);
+    let unit = label("°C");
+    controls.fixed(&unit, 20);
+    let lin = check(
+        "线性插值",
+        settings.global.linear,
+        SURFACE,
+        Action::Edit,
+        tx,
+    );
+    controls.fixed(&lin, 90);
+    let soft = check(
+        "平滑调速",
+        settings.global.soft_control,
+        SURFACE,
+        Action::Edit,
+        tx,
+    );
+    controls.fixed(&soft, 90);
+    let take = check(
+        "软件接管",
+        settings.global.take_over,
+        SURFACE,
+        Action::Takeover,
+        tx,
+    );
+    controls.fixed(&take, 90);
+    Frame::default();
     controls.end();
-    dock.fixed(&controls, 29);
+    dock.fixed(&controls, 32);
 
     let mut actions = Flex::default().row();
     actions.set_pad(8);
     let force_active = Rc::new(Cell::new(false));
     let mut force = Button::default().with_label("强制冷却 95%");
-    style_button(&mut force, false);
-    force.set_label_color(history::TEMP);
+    style_force_button(&mut force, force_active.clone());
     force.set_tooltip("一次性冷却，达到阈值后返回原运行策略");
     let requested = force_active.clone();
-    force.set_callback(move |_| {
+    force.set_callback(move |b| {
         let enabled = !requested.get();
         requested.set(enabled);
+        b.redraw();
         tx.send(Action::Force(enabled));
     });
-    actions.fixed(&force, 152);
+    actions.fixed(&force, 148);
     let mut notice = label(
         load_error
             .as_deref()
@@ -1028,9 +1436,7 @@ pub fn run(
     notice.set_label_color(MUTED);
     notice.set_align(Align::Left | Align::Inside | Align::Wrap | Align::Clip);
     let mut more = MenuButton::default().with_label("更多");
-    more.set_frame(FrameType::UpBox);
-    more.set_color(SURFACE);
-    more.set_label_color(INK);
+    style_menu_button(&mut more);
     for (text, action) in [
         ("重新加载", Action::Load),
         ("恢复全局", Action::Global),
@@ -1042,19 +1448,19 @@ pub fn run(
             tx.send(action)
         });
     }
-    actions.fixed(&more, 78);
+    actions.fixed(&more, 82);
     let mut save = button("保存并应用", Action::Save, tx);
     style_button(&mut save, true);
     actions.fixed(&save, 134);
     actions.end();
-    dock.fixed(&actions, 35);
+    dock.fixed(&actions, 36);
     dock.end();
-    root.fixed(&dock, 86);
+    root.fixed(&dock, 96);
     root.end();
     win.end();
     win.resizable(&root);
     scroll.resize_callback(move |s, x, y, w, h| {
-        let minimum = 518;
+        let minimum = 590;
         let width = if h < minimum {
             w - app::scrollbar_size()
         } else {
@@ -1086,7 +1492,7 @@ pub fn run(
     );
     row.fixed(&history_points, 150);
     row.end();
-    settings_root.fixed(&row, 40);
+    settings_root.fixed(&row, 38);
     let mut row = Flex::default().row();
     row.set_pad(16);
     label("采样间隔（ms）");
@@ -1101,20 +1507,34 @@ pub fn run(
     interval.set_tooltip("200–10000 ms/次，保存并应用后生效");
     row.fixed(&interval, 150);
     row.end();
-    settings_root.fixed(&row, 40);
+    settings_root.fixed(&row, 38);
     let sampling_note = label("采样间隔应用于当前编辑配置；历史点数应用于全部历史图。");
     settings_root.fixed(&sampling_note, 30);
     let heading = section("窗口与外观");
     settings_root.fixed(&heading, 28);
-    let row = Flex::default().row();
-    let autorun = check("登录时启动", settings.auto_run, Action::Edit, tx);
-    let close = check("关闭时隐藏到托盘", settings.close_to_tray, Action::Edit, tx);
-    let start_to_tray = check("启动后进入托盘", settings.start_to_tray, Action::Edit, tx);
+    let mut row = Flex::default().row();
+    row.set_pad(12);
+    let autorun = check("登录时启动", settings.auto_run, PAPER, Action::Edit, tx);
+    let close = check(
+        "关闭时隐藏到托盘",
+        settings.close_to_tray,
+        PAPER,
+        Action::Edit,
+        tx,
+    );
+    let start_to_tray = check(
+        "启动后进入托盘",
+        settings.start_to_tray,
+        PAPER,
+        Action::Edit,
+        tx,
+    );
     row.end();
-    settings_root.fixed(&row, 40);
+    settings_root.fixed(&row, 38);
     let heading = section("硬件兼容");
     settings_root.fixed(&heading, 28);
     let mut row = Flex::default().row();
+    row.set_pad(14);
     let compatibility = button("DLL 连接…", Action::Compatibility, tx);
     row.fixed(&compatibility, 180);
     let mut compatibility_note = label("检查厂商 DLL、驱动连接和风扇遥测。");
@@ -1126,16 +1546,17 @@ pub fn run(
     let font = spin(8., 16., settings.font_size as f64, Action::Font, tx);
     row.fixed(&font, 150);
     row.end();
-    settings_root.fixed(&row, 40);
+    settings_root.fixed(&row, 38);
     let mut row = Flex::default().row();
     let caption = label("界面主题");
     row.fixed(&caption, 180);
     let mut theme = Choice::default();
     theme.add_choice("跟随系统|浅色|深色");
     theme.set_value(theme_value(settings.theme));
+    style_choice(&mut theme);
     theme.set_callback(move |_| tx.send(Action::Theme));
     row.end();
-    settings_root.fixed(&row, 40);
+    settings_root.fixed(&row, 38);
     let mut row = Flex::default().row();
     let caption = label("界面字体");
     row.fixed(&caption, 180);
@@ -1145,9 +1566,10 @@ pub fn run(
         family.add_choice(&name.replace(['|', '/', '\\', '&'], "_"));
     }
     load_family_choice(&mut family, &settings.font_family, &installed_fonts);
+    style_choice(&mut family);
     family.set_callback(move |_| tx.send(Action::Family));
     row.end();
-    settings_root.fixed(&row, 40);
+    settings_root.fixed(&row, 38);
     let mut note = label("返回会保留未保存修改；保存并应用会同时保存当前曲线和设置。");
     note.set_align(Align::Left | Align::Inside | Align::Wrap);
     let mut row = Flex::default().row();
@@ -1292,16 +1714,35 @@ pub fn run(
                     }
                 }
                 WorkerEvent::Snapshot(s) => {
+                    let text_size = UI_TEXT_SIZE.get();
+                    let mut header_changed = false;
                     let running_name = format!("运行：{}", s.active.as_deref().unwrap_or("Global"));
                     if running.label() != running_name {
                         running.set_label(&running_name);
                         running.set_tooltip(&running_name);
-                        running.redraw();
+                        header.fixed(&running, tag_width(&running_name, 22, text_size));
+                        header_changed = true;
+                    }
+                    let dot_color = if s.error.is_some() || s.force {
+                        history::TEMP
+                    } else if s.mode.contains("接管") || s.mode.contains("软件") {
+                        history::DUTY
+                    } else {
+                        MUTED
+                    };
+                    if mode_dot.get() != dot_color {
+                        mode_dot.set(dot_color);
+                        mode.redraw();
                     }
                     let mode_label = format!("{}{}", if demo { "模拟 · " } else { "" }, s.mode);
                     if mode.label() != mode_label {
                         mode.set_label(&mode_label);
-                        mode.redraw();
+                        header.fixed(&mode, tag_width(&mode_label, 34, text_size));
+                        header_changed = true;
+                    }
+                    if header_changed {
+                        header.layout();
+                        header.redraw();
                     }
                     if let Some(e) = &s.error {
                         notice.set_label(e)
@@ -1379,6 +1820,7 @@ pub fn run(
                     if request_id == force_request_id {
                         force_active.set(false);
                         force.set_label("强制冷却 95%");
+                        force.redraw();
                         notice.set_label("强制冷却完成，已返回原运行策略。");
                     }
                 }
@@ -1494,17 +1936,41 @@ pub fn run(
                 Action::Font => {
                     editor.borrow_mut().dirty = true;
                     let size = fields.font.value() as i32;
-                    UI_TEXT_SIZE.set(size * 4 / 3);
-                    apply_font(&mut root.as_group().unwrap(), size * 4 / 3);
-                    apply_font(&mut settings_root.as_group().unwrap(), size * 4 / 3);
-                    fields.text_size(size * 4 / 3);
-                    choice.set_text_size(size * 4 / 3);
-                    more.set_text_size(size * 4 / 3);
+                    let text_size = size * 4 / 3;
+                    UI_TEXT_SIZE.set(text_size);
+                    apply_font(&mut root.as_group().unwrap(), text_size);
+                    apply_font(&mut settings_root.as_group().unwrap(), text_size);
+                    fields.text_size(text_size);
+                    choice.set_text_size(text_size);
+                    more.set_text_size(text_size);
                     for (n, t, d) in &mut numbers {
-                        n.set_text_size(size * 4 / 3);
-                        t.set_text_size(size * 4 / 3);
-                        d.set_text_size(size * 4 / 3);
+                        n.set_text_size(text_size);
+                        t.set_text_size(text_size);
+                        d.set_text_size(text_size);
                     }
+                    header.fixed(&running, tag_width(&running.label(), 22, text_size));
+                    header.fixed(&mode, tag_width(&mode.label(), 34, text_size));
+                    header.fixed(&edit_caption, estimate_text_width("编辑：", text_size) + 6);
+                    header.fixed(&choice, (text_size * 10).max(128));
+                    header.fixed(&manager, tag_width("管理预设", 28, text_size));
+                    header.fixed(
+                        &draft_status,
+                        if draft_status.label().is_empty() {
+                            0
+                        } else {
+                            tag_width("草稿未应用", 22, text_size)
+                        },
+                    );
+                    header.fixed(&fields.auto, tag_width("自动匹配进程", 34, text_size));
+                    header.fixed(
+                        &settings_button,
+                        (estimate_text_width("设置", text_size) + 34).max(60),
+                    );
+                    header.fixed(
+                        &about,
+                        (estimate_text_width("关于", text_size) + 34).max(60),
+                    );
+                    header.layout();
                     if size > 12 {
                         let layout = placement::Placement::for_startup(None, size);
                         win.resize(win.x(), win.y(), layout.width, layout.height);
@@ -1586,6 +2052,7 @@ pub fn run(
                     } else {
                         "强制冷却 95%"
                     });
+                    force.redraw();
                     let _ = worker.tx.send(Command::Force {
                         enabled,
                         request_id: force_request_id,
@@ -1873,7 +2340,26 @@ pub fn run(
             let dirty = e.dirty || store_dirty || fields.appearance_dirty(&settings);
             let draft_label = if dirty { "草稿未应用" } else { "" };
             if draft_status.label() != draft_label {
+                let text_size = UI_TEXT_SIZE.get();
                 draft_status.set_label(draft_label);
+                if dirty {
+                    draft_status.show();
+                    header.fixed(&draft_status, tag_width("草稿未应用", 22, text_size));
+                } else {
+                    draft_status.hide();
+                    header.fixed(&draft_status, 0);
+                }
+                header.layout();
+                header.redraw();
+                for detail in &mut curve_details {
+                    detail.set_label(if dirty {
+                        "草稿未应用 · 温度 °C → 占空比 %"
+                    } else {
+                        "温度 °C → 占空比 %"
+                    });
+                    detail.set_label_color(if dirty { DRAFT } else { MUTED });
+                    detail.redraw();
+                }
             }
             let title = format!("ClevoFanControl{}", if demo { " · 演示" } else { "" });
             if win.label() != title {
@@ -1912,11 +2398,15 @@ fn preset_manager(
         .with_size(740, 530)
         .with_label("预设 · 从上到下匹配，第一个命中生效")
         .center_screen();
+    w.set_color(PAPER);
     let mut col = Flex::default_fill().column();
     col.set_margin(20);
     col.set_pad(12);
     let mut list = HoldBrowser::default();
     list.set_format_char('\0');
+    list.set_color(SURFACE);
+    list.set_label_color(INK);
+    list.set_selection_color(ACCENT);
     list.set_text_size(settings.font_size * 4 / 3);
     let t = tx.clone();
     list.set_callback(move |_| {
@@ -1925,17 +2415,23 @@ fn preset_manager(
     let mut row = Flex::default().row();
     label("名称");
     let mut name = Input::default();
+    name.set_color(SURFACE);
+    name.set_text_color(INK);
+    name.set_selection_color(ACCENT);
     row.fixed(&name, 520);
     row.end();
-    col.fixed(&row, 32);
+    col.fixed(&row, 34);
     let mut row = Flex::default().row();
     label("进程文件名规则");
     let mut rule = Input::default();
+    rule.set_color(SURFACE);
+    rule.set_text_color(INK);
+    rule.set_selection_color(ACCENT);
     name.set_text_size(settings.font_size * 4 / 3);
     rule.set_text_size(settings.font_size * 4 / 3);
     row.fixed(&rule, 520);
     row.end();
-    col.fixed(&row, 32);
+    col.fixed(&row, 34);
     let mut row = Flex::default().row();
     row.set_pad(6);
     for (i, s) in ["从当前草稿新建", "保存规则", "删除", "上移", "下移"]
@@ -1968,6 +2464,7 @@ fn preset_manager(
     col.end();
     w.end();
     w.resizable(&col);
+    w.size_range(740, 530, 0, 0);
     w.make_modal(true);
     let t = tx.clone();
     w.set_callback(move |_| {
@@ -2112,6 +2609,21 @@ mod tests {
         assert_eq!(plot.node_at(&points, x, y), Some(1));
         assert_eq!(plot.point(x, y), (61, 43));
         assert_eq!(plot.node_at(&points, x, y + 12), None);
+
+        let compact = CurvePlot {
+            left: 44,
+            top: 24,
+            width: 390,
+            height: 120,
+        };
+        for temp in 30..=100 {
+            for duty in (0..=100).step_by(5) {
+                assert_eq!(
+                    compact.point(compact.x(temp), compact.y(duty)),
+                    (temp, duty)
+                );
+            }
+        }
     }
 
     #[test]

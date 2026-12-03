@@ -75,14 +75,51 @@ fn sample_index(x: i32, length: usize, capacity: usize, left: i32, width: i32) -
 }
 pub(super) fn colors(dark: bool) {
     let values = if dark {
-        [0xf0ad76, 0x85b2ee, 0x79d1aa]
+        [0xf09c5a, 0x6ca6f0, 0x5ec79d]
     } else {
-        [0xa34e00, 0x245edb, 0x007b54]
+        [0xb85200, 0x1e58d6, 0x007a52]
     };
     for (color, value) in [TEMP, RPM, DUTY].into_iter().zip(values) {
         let (r, g, b) = Color::from_hex(value).to_rgb();
         app::set_color(color, r, g, b);
     }
+}
+fn hover_card(w: &Frame, x: i32, y: i32, rows: &[(Color, String)]) {
+    let text_size = UI_TEXT_SIZE.get().clamp(11, 16);
+    draw::set_font(Font::Helvetica, text_size);
+    let line_height = (text_size + 5).max(16);
+    let max_text_w = rows
+        .iter()
+        .map(|(_, text)| draw::measure(text, false).0)
+        .max()
+        .unwrap_or(0);
+    let dot = 7;
+    let width = max_text_w + dot + 26;
+    let height = rows.len() as i32 * line_height + 12;
+    let x = if x + 14 + width <= w.x() + w.w() {
+        x + 14
+    } else {
+        x - width - 14
+    }
+    .max(w.x() + 2);
+    let y = (y - height - 10).clamp(w.y() + 2, (w.y() + w.h() - height - 2).max(w.y() + 2));
+    draw::push_clip(w.x(), w.y(), w.w(), w.h());
+    control_frame(x, y, width, height, SURFACE);
+    for (idx, (color, text)) in rows.iter().enumerate() {
+        let row_y = y + 6 + idx as i32 * line_height;
+        draw::set_draw_color(*color);
+        draw::draw_pie(x + 9, row_y + (line_height - dot) / 2, dot, dot, 0., 360.);
+        draw::set_draw_color(INK);
+        draw::draw_text2(
+            text,
+            x + 9 + dot + 7,
+            row_y,
+            max_text_w + 4,
+            line_height,
+            Align::Left | Align::Inside,
+        );
+    }
+    draw::pop_clip();
 }
 pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
     let mut frame = Frame::default();
@@ -90,10 +127,11 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
     let draw_hover = hover.clone();
     frame.draw(move |w| {
         draw::push_clip(w.x(), w.y(), w.w(), w.h());
-        draw::draw_rect_fill(w.x(), w.y(), w.w(), w.h(), SURFACE);
+        control_frame(w.x(), w.y(), w.w(), w.h(), PAPER);
         let history = history.borrow();
         let rpm_max = history.rpm_max(ch);
-        draw::set_font(Font::Helvetica, UI_TEXT_SIZE.get().clamp(12, 14));
+        let text_size = UI_TEXT_SIZE.get().clamp(11, 14);
+        draw::set_font(Font::Helvetica, text_size);
         let latest = history
             .points
             .back()
@@ -114,40 +152,43 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
         let label_width = labels
             .iter()
             .map(|(_, _, _, text)| draw::measure(text, false).0)
-            .chain([draw::measure("20000 RPM", false).0])
+            .chain([draw::measure("12000 RPM", false).0])
             .max()
             .unwrap_or(0);
         let left = w.x() + 12;
-        let top = w.y() + 32;
+        let top = w.y() + 30;
         let legend_width = w.w() - 24;
         let width = legend_width - label_width - 14;
-        let height = w.h() - 58;
+        let height = w.h() - 56;
         if width <= 0 || height <= 0 {
             draw::pop_clip();
             return;
         }
-        draw::set_font(Font::Helvetica, UI_TEXT_SIZE.get().clamp(12, 14));
-        for (i, (color, text)) in [
+        draw::set_font(Font::Helvetica, (text_size - 1).max(11));
+        let legend_items = [
             (TEMP, "温度 0–125 °C".to_string()),
-            (RPM, format!("0–{rpm_max} RPM")),
+            (RPM, format!("转速 0–{rpm_max} RPM")),
             (DUTY, "实际占空比 0–100 %".to_string()),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let x = left + i as i32 * legend_width / 3;
+        ];
+        let mut legend_x = left;
+        for (color, text) in legend_items {
+            let text_w = draw::measure(&text, false).0;
+            if legend_x + 17 + text_w > w.x() + w.w() - 6 {
+                break;
+            }
             draw::set_draw_color(color);
-            draw::draw_rect_fill(x, w.y() + 15, 12, 2, color);
+            draw::draw_rect_fill(legend_x, w.y() + 14, 10, 2, color);
             draw::draw_text2(
                 &text,
-                x + 17,
-                w.y() + 5,
-                legend_width / 3 - 17,
+                legend_x + 15,
+                w.y() + 4,
+                text_w + 4,
                 22,
                 Align::Left | Align::Inside,
             );
+            legend_x += 15 + text_w + 16;
         }
-        draw::set_draw_color(Color::color_average(GRID, SURFACE, 0.65));
+        draw::set_draw_color(Color::color_average(GRID, PAPER, 0.70));
         for i in 0..=4 {
             let y = top + height * i / 4;
             draw::draw_line(left, y, left + width, y);
@@ -156,21 +197,22 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
             let x = left + width * i / 6;
             draw::draw_line(x, top, x, top + height);
         }
+        draw::set_font(Font::Helvetica, (text_size - 1).max(11));
         draw::set_draw_color(MUTED);
         draw::draw_text2(
             &format!("最近 {} 点", history.capacity),
             left,
-            top + height + 4,
-            100,
-            20,
+            top + height + 5,
+            110,
+            18,
             Align::Left | Align::Inside,
         );
         draw::draw_text2(
             "最新",
             left + width - 65,
-            top + height + 4,
+            top + height + 5,
             65,
-            20,
+            18,
             Align::Right | Align::Inside,
         );
         draw::push_clip(left, top, width + 1, height + 1);
@@ -187,6 +229,8 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
                 {
                     draw::set_line_style(draw::LineStyle::Solid, 1);
                     draw::draw_line(px, py, x, y);
+                } else {
+                    draw::draw_rect_fill(x - 1, y - 1, 3, 3, color);
                 }
                 draw::draw_point(x, y);
                 previous = Some((index, x, y));
@@ -194,13 +238,16 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
         }
         draw::set_line_style(draw::LineStyle::Solid, 0);
         draw::pop_clip();
-        // Keep nearby values readable while linking each label to its actual endpoint.
-        let label_height = draw::height() + 2;
+        // Keep nearby values readable while clamping strictly inside the plot vertical span.
+        let label_height = (draw::height() + 2).max(14);
+        let half_h = label_height / 2;
+        let min_y = top + half_h;
+        let max_y = (top + height - half_h).max(min_y);
         let mut labels: Vec<_> = labels
             .into_iter()
             .map(|(color, max, value, text)| {
                 let y = plot_y(value, max);
-                (color, text, y, y.clamp(top, top + height))
+                (color, text, y, y.clamp(min_y, max_y))
             })
             .collect();
         labels.sort_by_key(|label| label.3);
@@ -208,7 +255,7 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
             labels[i].3 = labels[i].3.max(labels[i - 1].3 + label_height);
         }
         if let Some(last) = labels.last_mut() {
-            last.3 = last.3.min(top + height);
+            last.3 = last.3.min(max_y);
         }
         for i in (0..labels.len().saturating_sub(1)).rev() {
             labels[i].3 = labels[i].3.min(labels[i + 1].3 - label_height);
@@ -219,7 +266,7 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
             draw::draw_text2(
                 &text,
                 left + width + 14,
-                label_y - label_height / 2,
+                label_y - half_h,
                 label_width,
                 label_height,
                 Align::Left | Align::Inside,
@@ -276,16 +323,25 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
                         }
                     }
                 }
-                let text = match reading {
-                    Some(r) => format!(
-                        "{} °C\n{} RPM\n{} %",
-                        r.temperature,
-                        r.rpm.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
-                        r.duty
-                    ),
-                    None => "— °C\n— RPM\n— %".into(),
+                let rows = match reading {
+                    Some(r) => vec![
+                        (TEMP, format!("{} °C", r.temperature)),
+                        (
+                            RPM,
+                            format!(
+                                "{} RPM",
+                                r.rpm.map(|v| v.to_string()).unwrap_or_else(|| "—".into())
+                            ),
+                        ),
+                        (DUTY, format!("{} %", r.duty)),
+                    ],
+                    None => vec![
+                        (TEMP, "— °C".into()),
+                        (RPM, "— RPM".into()),
+                        (DUTY, "— %".into()),
+                    ],
                 };
-                hover_box(w, mx, my, &text);
+                hover_card(w, mx, my, &rows);
             }
         }
         draw::pop_clip();
