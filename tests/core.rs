@@ -87,17 +87,46 @@ fn unicode_glob_and_case_sensitive_preset_names() {
         Preset {
             name: "A".into(),
             process_pattern: "*".into(),
+            power_source: None,
             control: s.global.clone(),
         },
         Preset {
             name: "a".into(),
             process_pattern: "?".into(),
+            power_source: None,
             control: s.global.clone(),
         },
     ];
     s.validate().unwrap();
     s.presets[1].name = "A".into();
     assert!(s.validate().is_err());
+}
+#[test]
+fn preset_power_conditions_respect_order_and_old_configs() {
+    let json = serde_json::json!({
+        "name":"Game", "processPattern":"game.exe", "control": ControlConfig::default()
+    });
+    let any: Preset = serde_json::from_value(json).unwrap();
+    let ac = Preset {
+        power_source: Some(PowerSource::Ac),
+        ..any.clone()
+    };
+    let battery = Preset {
+        power_source: Some(PowerSource::Battery),
+        ..any.clone()
+    };
+    let rules = [ac, battery, any];
+    let choose = |power| {
+        rules
+            .iter()
+            .position(|p| p.matches(&["GAME.EXE".into()], power))
+    };
+    assert_eq!(choose(Some(PowerSource::Ac)), Some(0));
+    assert_eq!(choose(Some(PowerSource::Battery)), Some(1));
+    assert_eq!(choose(None), Some(2));
+    assert!(!rules[0].matches(&["other.exe".into()], Some(PowerSource::Ac)));
+    let json = serde_json::to_string(&rules).unwrap();
+    assert_eq!(serde_json::from_str::<[Preset; 3]>(&json).unwrap(), rules);
 }
 #[test]
 fn strict_json_rejects_extra_duplicate_missing_and_invalid_fields() {

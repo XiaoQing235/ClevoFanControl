@@ -74,7 +74,23 @@ pub fn validate_curve(p: &[Point]) -> Result<()> {
 pub struct Preset {
     pub name: String,
     pub process_pattern: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_source: Option<PowerSource>,
     pub control: ControlConfig,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PowerSource {
+    Ac,
+    Battery,
+}
+impl Preset {
+    pub fn matches(&self, processes: &[String], power: Option<PowerSource>) -> bool {
+        (self.power_source.is_none() || self.power_source == power)
+            && processes
+                .iter()
+                .any(|name| wildcard(&self.process_pattern, name))
+    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -311,6 +327,7 @@ pub fn import_legacy(path: &Path) -> Result<Settings> {
             let _ = (p.take_over, p.force_cooling);
             s.presets.push(Preset {
                 name: p.name,
+                power_source: None,
                 process_pattern: p.process_pattern,
                 control: ControlConfig {
                     cpu_curve: p.cpu_curve,

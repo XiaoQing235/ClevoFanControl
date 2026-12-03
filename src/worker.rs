@@ -1,5 +1,5 @@
 use crate::{
-    config::{CompatibilityConfig, Settings, wildcard},
+    config::{CompatibilityConfig, Settings},
     control::{ChannelState, cool_complete, ramp},
     hardware::{Hardware, Sample},
 };
@@ -258,10 +258,11 @@ fn run(
             next_scan = Instant::now() + Duration::from_millis(500);
             match crate::platform::processes() {
                 Ok(names) => {
+                    let power = crate::platform::power_source();
                     let a = settings
                         .presets
                         .iter()
-                        .find(|p| names.iter().any(|n| wildcard(&p.process_pattern, n)))
+                        .find(|p| p.matches(&names, power))
                         .map(|p| p.name.clone());
                     if a != active {
                         active = a;
@@ -574,6 +575,7 @@ mod tests {
         settings.presets.push(crate::config::Preset {
             name: "Game".into(),
             process_pattern: "*".into(),
+            power_source: None,
             control: settings.global.clone(),
         });
         let (_, tx, rx, join) = start(settings, vec![60, 60]);

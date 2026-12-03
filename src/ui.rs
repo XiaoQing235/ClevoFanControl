@@ -3,7 +3,7 @@ mod history;
 mod placement;
 // Hallmark: charcoal channel panels with continuous telemetry and fixed action bars.
 use clevo_fan_control::{
-    config::{self, ControlConfig, Point, Preset, Settings, Theme},
+    config::{self, ControlConfig, Point, PowerSource, Preset, Settings, Theme},
     control::linear,
     platform::{self, NativeEvent, Tray},
     worker::{Command, Event as WorkerEvent, Snapshot, Worker},
@@ -1237,13 +1237,13 @@ pub fn run(
     draft_status.hide();
     header.fixed(&draft_status, 0);
     let auto = check(
-        "自动匹配进程",
+        "自动匹配预设",
         settings.auto_switch,
         SURFACE,
         Action::Auto,
         tx,
     );
-    header.fixed(&auto, tag_width("自动匹配进程", 34, init_size));
+    header.fixed(&auto, tag_width("自动匹配预设", 34, init_size));
     Frame::default();
     let settings_button = button("设置", Action::Settings, tx);
     header.fixed(
@@ -1961,7 +1961,7 @@ pub fn run(
                             tag_width("草稿未应用", 22, text_size)
                         },
                     );
-                    header.fixed(&fields.auto, tag_width("自动匹配进程", 34, text_size));
+                    header.fixed(&fields.auto, tag_width("自动匹配预设", 34, text_size));
                     header.fixed(
                         &settings_button,
                         (estimate_text_width("设置", text_size) + 34).max(60),
@@ -2433,6 +2433,16 @@ fn preset_manager(
     row.end();
     col.fixed(&row, 34);
     let mut row = Flex::default().row();
+    label("供电条件");
+    let mut power = Choice::default();
+    style_choice(&mut power);
+    power.add_choice("任意电源|插电|电池");
+    power.set_value(0);
+    power.set_text_size(settings.font_size * 4 / 3);
+    row.fixed(&power, 520);
+    row.end();
+    col.fixed(&row, 34);
+    let mut row = Flex::default().row();
     row.set_pad(6);
     for (i, s) in ["从当前草稿新建", "保存规则", "删除", "上移", "下移"]
         .iter()
@@ -2447,7 +2457,7 @@ fn preset_manager(
     }
     row.end();
     col.fixed(&row, 36);
-    let note = label("规则示例：game.exe、*render*、游戏?.exe。所有运行进程参与匹配。");
+    let note = label("进程和电源条件同时命中时生效。仅按电源切换时，进程规则填 *。");
     col.fixed(&note, 26);
     let mut row = Flex::default().row();
     row.set_pad(10);
@@ -2476,7 +2486,15 @@ fn preset_manager(
     let refresh = |list: &mut HoldBrowser, s: &Settings, i: i32| {
         list.clear();
         for p in &s.presets {
-            list.add(&format!("{}    [{}]", p.name, p.process_pattern));
+            let source = match p.power_source {
+                None => "任意电源",
+                Some(PowerSource::Ac) => "插电",
+                Some(PowerSource::Battery) => "电池",
+            };
+            list.add(&format!(
+                "{}    [{} · {}]",
+                p.name, p.process_pattern, source
+            ));
         }
         list.select(i.min(s.presets.len() as i32));
     };
@@ -2515,6 +2533,7 @@ fn preset_manager(
                     settings.presets.push(Preset {
                         name: format!("Preset {n}"),
                         process_pattern: "*".into(),
+                        power_source: None,
                         control: draft.clone(),
                     });
                     refresh(&mut list, &settings, settings.presets.len() as i32);
@@ -2525,6 +2544,11 @@ fn preset_manager(
                         let old = settings.presets[i].clone();
                         settings.presets[i].name = name.value();
                         settings.presets[i].process_pattern = rule.value();
+                        settings.presets[i].power_source = match power.value() {
+                            1 => Some(PowerSource::Ac),
+                            2 => Some(PowerSource::Battery),
+                            _ => None,
+                        };
                         if let Err(e) = settings.validate() {
                             settings.presets[i] = old;
                             dialogs::alert(native, parent, &e);
@@ -2570,9 +2594,15 @@ fn preset_manager(
                     if let Some(p) = settings.presets.get(i) {
                         name.set_value(&p.name);
                         rule.set_value(&p.process_pattern);
+                        power.set_value(match p.power_source {
+                            None => 0,
+                            Some(PowerSource::Ac) => 1,
+                            Some(PowerSource::Battery) => 2,
+                        });
                     } else {
                         name.set_value("");
                         rule.set_value("");
+                        power.set_value(0);
                     }
                 }
                 _ => {}

@@ -94,6 +94,19 @@ impl Drop for SingleInstance {
         }
     }
 }
+pub fn power_source() -> Option<crate::config::PowerSource> {
+    use crate::config::PowerSource;
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut status = SYSTEM_POWER_STATUS::default();
+    if unsafe { GetSystemPowerStatus(&mut status) } == 0 {
+        return None;
+    }
+    match status.ACLineStatus {
+        0 => Some(PowerSource::Battery),
+        1 => Some(PowerSource::Ac),
+        _ => None,
+    }
+}
 pub fn processes() -> Result<Vec<String>> {
     unsafe {
         let h = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
