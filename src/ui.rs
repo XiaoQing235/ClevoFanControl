@@ -1282,6 +1282,7 @@ pub fn run(
         }
         while let Ok(event) = worker.rx.try_recv() {
             match event {
+                WorkerEvent::Control(message) => history.borrow_mut().pending.push(message),
                 WorkerEvent::Sample(sample) => {
                     history.borrow_mut().push(sample);
                     if win.shown() {

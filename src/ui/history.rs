@@ -6,13 +6,19 @@ pub(super) const TEMP: Color = Color::from_rgbi(22);
 pub(super) const RPM: Color = Color::from_rgbi(23);
 pub(super) const DUTY: Color = Color::from_rgbi(24);
 pub(super) struct History {
-    points: VecDeque<Option<Sample>>,
+    points: VecDeque<HistoryPoint>,
+    pub(super) pending: Vec<String>,
     capacity: usize,
+}
+struct HistoryPoint {
+    sample: Option<Sample>,
+    events: Vec<String>,
 }
 impl History {
     pub fn new(capacity: usize) -> Self {
         Self {
             points: VecDeque::new(),
+            pending: Vec::new(),
             capacity,
         }
     }
@@ -24,7 +30,10 @@ impl History {
     }
     // Only sampling events advance history, including failures; UI snapshots do not.
     pub fn push(&mut self, sample: Option<Sample>) {
-        self.points.push_back(sample);
+        self.points.push_back(HistoryPoint {
+            sample,
+            events: std::mem::take(&mut self.pending),
+        });
         self.set_capacity(self.capacity);
     }
     fn metric_points(&self, ch: usize, metric: usize) -> impl Iterator<Item = (usize, f64)> + '_ {
@@ -32,13 +41,16 @@ impl History {
             .iter()
             .enumerate()
             .filter_map(move |(index, sample)| {
-                Some((index, value(sample.as_ref()?.channels.get(ch)?, metric)?))
+                Some((
+                    index,
+                    value(sample.sample.as_ref()?.channels.get(ch)?, metric)?,
+                ))
             })
     }
     fn rpm_max(&self, ch: usize) -> u32 {
         self.points
             .iter()
-            .filter_map(|s| s.as_ref()?.channels.get(ch)?.rpm)
+            .filter_map(|s| s.sample.as_ref()?.channels.get(ch)?.rpm)
             .max()
             .unwrap_or(0)
             .div_ceil(1000)
@@ -85,7 +97,7 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
         let latest = history
             .points
             .back()
-            .and_then(|s| s.as_ref())
+            .and_then(|s| s.sample.as_ref())
             .and_then(|s| s.channels.get(ch));
         let metrics = [
             (0, TEMP, 125.0, "°C"),
@@ -213,6 +225,13 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
                 Align::Left | Align::Inside,
             );
         }
+        for (i, point) in history.points.iter().enumerate() {
+            if !point.events.is_empty() {
+                let x = point_x(i, history.points.len(), history.capacity, left, width);
+                draw::set_draw_color(ACCENT);
+                draw::draw_polygon(x - 3, top, x + 3, top, x, top + 6);
+            }
+        }
         let sample_count = history.sample_count(ch);
         if sample_count < 2 {
             draw::set_draw_color(MUTED);
@@ -227,8 +246,16 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
             let (mx, my) = (w.x() + mx, w.y() + my);
             if (top..=top + height).contains(&my) && (left..=left + width).contains(&mx) {
                 let index = sample_index(mx, history.points.len(), history.capacity, left, width);
+                if my <= top + 14
+                    && let Some(point) = index.and_then(|i| history.points.get(i))
+                    && !point.events.is_empty()
+                {
+                    hover_box(w, mx, my, &point.events.join("\n"));
+                    draw::pop_clip();
+                    return;
+                }
                 let reading = index
-                    .and_then(|i| history.points[i].as_ref())
+                    .and_then(|i| history.points[i].sample.as_ref())
                     .and_then(|s| s.channels.get(ch));
                 let x = index
                     .map(|i| point_x(i, history.points.len(), history.capacity, left, width))
@@ -302,6 +329,18 @@ mod tests {
             let x = point_x(i, 20, 20, 12, 387);
             assert_eq!(sample_index(x, 20, 20, 12, 387), Some(i));
         }
+    }
+    #[test]
+    fn control_events_follow_the_next_sample_and_expire_with_it() {
+        let mut history = History::new(2);
+        history.pending.push("切换预设".into());
+        history.pending.push("强制冷却启动".into());
+        history.push(None);
+        history.push(None);
+        assert_eq!(history.points[0].events, ["切换预设", "强制冷却启动"]);
+        assert!(history.points[1].events.is_empty());
+        history.set_capacity(1);
+        assert!(history.points[0].events.is_empty());
     }
     #[test]
     fn failed_samples_occupy_positions_without_counting_as_data() {

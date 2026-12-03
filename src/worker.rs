@@ -43,6 +43,7 @@ pub enum Command {
     Exit,
 }
 pub enum Event {
+    Control(String),
     Sample(Option<Sample>),
     Snapshot(Snapshot),
     ConnectionFailed(String),
@@ -122,6 +123,7 @@ fn run(
     let mut targets = vec![];
     let mut output = vec![];
     let mut last_written = vec![];
+    let mut correction_pending = false;
     let mut pending = None;
     let mut next_sample = Instant::now();
     let mut next_scan = Instant::now();
@@ -189,6 +191,16 @@ fn run(
                     enabled,
                     request_id,
                 } => {
+                    if force != enabled {
+                        let _ = tx.send(Event::Control(
+                            if enabled {
+                                "强制冷却启动"
+                            } else {
+                                "强制冷却取消"
+                            }
+                            .into(),
+                        ));
+                    }
                     force = enabled;
                     force_request_id = request_id;
                     fault = false;
@@ -260,7 +272,14 @@ fn run(
             }
         }
         if selected || refresh_menu {
-            *menu.lock().unwrap() = TrayPresets {
+            let mut menu = menu.lock().unwrap();
+            if active != menu.active {
+                let _ = tx.send(Event::Control(format!(
+                    "切换至 {}",
+                    active.as_deref().unwrap_or("全局配置")
+                )));
+            }
+            *menu = TrayPresets {
                 names: settings.presets.iter().map(|p| p.name.clone()).collect(),
                 active: active.clone(),
                 automatic: settings.auto_switch,
@@ -283,6 +302,7 @@ fn run(
         if changed {
             states = [ChannelState::default(); 2];
             next_sample = Instant::now();
+            correction_pending = false;
             output.clear();
             last_written.clear();
         }
@@ -320,6 +340,7 @@ fn run(
                                     )
                                 {
                                     force = false;
+                                    let _ = tx.send(Event::Control("强制冷却完成".into()));
                                     let _ = tx.send(Event::CoolingDone(force_request_id));
                                 }
                                 targets = s
@@ -349,6 +370,7 @@ fn run(
                                 }
                                 // Readback, rather than only the last target, detects external CC changes.
                                 if s.channels.iter().map(|c| c.duty).ne(output.iter().copied()) {
+                                    correction_pending |= !last_written.is_empty() && owned;
                                     last_written.clear();
                                 }
                                 sample = Some(s);
@@ -387,6 +409,7 @@ fn run(
                 match h.automatic() {
                     Ok(()) => {
                         owned = false;
+                        correction_pending = false;
                         last_written.clear()
                     }
                     Err(e) => {
@@ -406,7 +429,13 @@ fn run(
                 if output != last_written {
                     owned = true;
                     match h.write(&output) {
-                        Ok(()) => last_written = output.clone(),
+                        Ok(()) => {
+                            last_written = output.clone();
+                            if std::mem::take(&mut correction_pending) {
+                                let _ =
+                                    tx.send(Event::Control("读回占空比偏离，已重新写入".into()));
+                            }
+                        }
                         Err(e) => {
                             error = Some(e);
                             fault = true;
@@ -675,7 +704,11 @@ mod tests {
         until(&rx, |_| state.lock().unwrap().duties == vec![40, 40]);
         let count = state.lock().unwrap().writes.len();
         state.lock().unwrap().duties = vec![55, 55];
-        until(&rx, |_| state.lock().unwrap().writes.len() > count);
+        until(
+            &rx,
+            |e| matches!(e, Event::Control(message) if message == "读回占空比偏离，已重新写入"),
+        );
+        assert!(state.lock().unwrap().writes.len() > count);
         assert_eq!(state.lock().unwrap().duties, vec![40, 40]);
         stop(tx, rx, j);
     }
