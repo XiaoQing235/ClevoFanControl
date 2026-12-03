@@ -1227,7 +1227,7 @@ pub fn run(
     }
     platform::set_window_dark(win.raw_handle() as _, DARK.get().unwrap_or(false));
     let (ntx, nrx) = mpsc::channel();
-    let tray = match Tray::start(ntx, worker.tx.clone()) {
+    let tray = match Tray::start(ntx, worker.tx.clone(), worker.tray_presets.clone()) {
         Ok(t) => Some(t),
         Err(e) => {
             notice.set_label(&format!("托盘不可用：{e}"));

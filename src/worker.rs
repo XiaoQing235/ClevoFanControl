@@ -20,7 +20,17 @@ pub struct Snapshot {
     pub description: String,
 }
 
+#[derive(Clone, Default)]
+pub struct TrayPresets {
+    pub names: Vec<String>,
+    pub active: Option<String>,
+    pub automatic: bool,
+    pub pinned: bool,
+}
+
 pub enum Command {
+    PinPreset(Option<String>),
+    ResumeMatching,
     Settings(Settings),
     Select(Option<String>),
     Takeover(bool),
@@ -42,19 +52,23 @@ pub enum Event {
 pub struct Worker {
     pub tx: Sender<Command>,
     pub rx: Receiver<Event>,
+    pub tray_presets: std::sync::Arc<std::sync::Mutex<TrayPresets>>,
     join: Option<thread::JoinHandle<()>>,
 }
 impl Worker {
     pub fn start(settings: Settings, demo: bool) -> Self {
         let (tx, rx) = mpsc::channel();
         let (etx, erx) = mpsc::channel();
+        let tray_presets = std::sync::Arc::default();
+        let menu = std::sync::Arc::clone(&tray_presets);
         let join = thread::spawn(move || {
             let initial = open(demo, &settings.compatibility);
-            run(settings, initial, rx, etx)
+            run(settings, initial, rx, etx, menu)
         });
         Self {
             tx,
             rx: erx,
+            tray_presets,
             join: Some(join),
         }
     }
@@ -80,6 +94,7 @@ fn run(
     initial: std::result::Result<Box<dyn Hardware>, String>,
     rx: Receiver<Command>,
     tx: Sender<Event>,
+    menu: std::sync::Arc<std::sync::Mutex<TrayPresets>>,
 ) {
     let mut hardware = None;
     let mut error = None;
@@ -93,6 +108,8 @@ fn run(
             error = Some(e);
         }
     }
+    let mut pinned = false;
+    let mut refresh_menu = true;
     let mut active: Option<String> = None;
     let mut cfg = settings.global.clone();
     let mut states = [ChannelState::default(); 2];
@@ -139,10 +156,27 @@ fn run(
                         .is_some_and(|a| !settings.presets.iter().any(|p| &p.name == a))
                     {
                         active = None;
+                        pinned = false;
                     }
                     selected = true;
                 }
+                Command::PinPreset(name) => {
+                    if name
+                        .as_ref()
+                        .is_none_or(|n| settings.presets.iter().any(|p| &p.name == n))
+                    {
+                        active = name;
+                        pinned = true;
+                        selected = true;
+                    }
+                }
+                Command::ResumeMatching => {
+                    pinned = false;
+                    refresh_menu = true;
+                    next_scan = Instant::now();
+                }
                 Command::Select(a) => {
+                    pinned = false;
                     active = a;
                     selected = true;
                 }
@@ -161,6 +195,8 @@ fn run(
                     changed = true;
                 }
                 Command::AutoSwitch(v) => {
+                    pinned = false;
+                    refresh_menu = true;
                     settings.auto_switch = v;
                     next_scan = Instant::now();
                 }
@@ -206,7 +242,7 @@ fn run(
                 }
             }
         }
-        if settings.auto_switch && Instant::now() >= next_scan && !suspended {
+        if settings.auto_switch && !pinned && Instant::now() >= next_scan && !suspended {
             next_scan = Instant::now() + Duration::from_millis(500);
             match crate::platform::processes() {
                 Ok(names) => {
@@ -222,6 +258,15 @@ fn run(
                 }
                 Err(e) => error = Some(e),
             }
+        }
+        if selected || refresh_menu {
+            *menu.lock().unwrap() = TrayPresets {
+                names: settings.presets.iter().map(|p| p.name.clone()).collect(),
+                active: active.clone(),
+                automatic: settings.auto_switch,
+                pinned,
+            };
+            refresh_menu = false;
         }
         if selected {
             let desired = active
@@ -472,7 +517,7 @@ mod tests {
         let h = Box::new(Mock(state.clone()));
         let (tx, rx) = mpsc::channel();
         let (etx, erx) = mpsc::channel();
-        let join = thread::spawn(move || run(settings, Ok(h), rx, etx));
+        let join = thread::spawn(move || run(settings, Ok(h), rx, etx, Default::default()));
         (state, tx, erx, join)
     }
     fn until(rx: &Receiver<Event>, predicate: impl Fn(&Event) -> bool) {
@@ -492,6 +537,33 @@ mod tests {
         join.join().unwrap();
     }
     #[test]
+    fn tray_pin_survives_matching_until_released() {
+        let mut settings = Settings {
+            auto_switch: true,
+            ..Default::default()
+        };
+        settings.presets.push(crate::config::Preset {
+            name: "Game".into(),
+            process_pattern: "*".into(),
+            control: settings.global.clone(),
+        });
+        let (_, tx, rx, join) = start(settings, vec![60, 60]);
+        let is_active = |event: &Event, name: Option<&str>| matches!(event, Event::Snapshot(s) if s.active.as_deref() == name);
+        until(&rx, |e| is_active(e, Some("Game")));
+        tx.send(Command::PinPreset(None)).unwrap();
+        until(&rx, |e| is_active(e, None));
+        let after_scan = Instant::now() + Duration::from_millis(650);
+        until(&rx, |e| {
+            if matches!(e, Event::Snapshot(_)) {
+                assert!(is_active(e, None));
+            }
+            Instant::now() >= after_scan
+        });
+        tx.send(Command::ResumeMatching).unwrap();
+        until(&rx, |e| is_active(e, Some("Game")));
+        stop(tx, rx, join);
+    }
+    #[test]
     fn startup_and_retry_each_report_a_connection_failure_once() {
         let mut settings = Settings::default();
         settings.compatibility.dll_path = Some(
@@ -501,7 +573,15 @@ mod tests {
         );
         let (tx, rx) = mpsc::channel();
         let (events, received) = mpsc::channel();
-        let join = thread::spawn(move || run(settings, Err("startup failure".into()), rx, events));
+        let join = thread::spawn(move || {
+            run(
+                settings,
+                Err("startup failure".into()),
+                rx,
+                events,
+                Default::default(),
+            )
+        });
 
         assert!(matches!(
             received.recv_timeout(Duration::from_secs(2)).unwrap(),
@@ -671,7 +751,7 @@ mod tests {
         };
         let mut settings = Settings::default();
         settings.global.take_over = true;
-        let j = thread::spawn(move || run(settings, Ok(Box::new(h)), rx, etx));
+        let j = thread::spawn(move || run(settings, Ok(Box::new(h)), rx, etx, Default::default()));
         ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         tx.send(Command::Takeover(false)).unwrap();
         release_tx.send(()).unwrap();

@@ -313,6 +313,7 @@ struct TrayState {
     sender: mpsc::Sender<NativeEvent>,
     control: mpsc::Sender<crate::worker::Command>,
     tip: Arc<Mutex<String>>,
+    presets: Arc<Mutex<crate::worker::TrayPresets>>,
     taskbar: u32,
 }
 static TRAY: OnceLock<TrayState> = OnceLock::new();
@@ -326,6 +327,7 @@ impl Tray {
     pub fn start(
         sender: mpsc::Sender<NativeEvent>,
         control: mpsc::Sender<crate::worker::Command>,
+        presets: Arc<Mutex<crate::worker::TrayPresets>>,
     ) -> Result<Self> {
         let tip = Arc::new(Mutex::new("ClevoFanControl".into()));
         let t = tip.clone();
@@ -346,6 +348,7 @@ impl Tray {
             let _ = TRAY.set(TrayState {
                 sender,
                 control,
+                presets,
                 tip: t,
                 taskbar: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
             });
@@ -445,6 +448,32 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: usize, l: isize) -> is
                         let menu = CreatePopupMenu();
                         AppendMenuW(menu, MF_STRING, 1, wide("显示").as_ptr());
                         AppendMenuW(menu, MF_STRING, 2, wide("隐藏").as_ptr());
+                        let presets = s.presets.lock().unwrap().clone();
+                        let submenu = CreatePopupMenu();
+                        let checked = |active| if active { MF_CHECKED } else { MF_UNCHECKED };
+                        AppendMenuW(
+                            submenu,
+                            MF_STRING | checked(presets.active.is_none()),
+                            4,
+                            wide("全局配置").as_ptr(),
+                        );
+                        for (i, name) in presets.names.iter().enumerate() {
+                            let flags = MF_STRING | checked(presets.active.as_ref() == Some(name));
+                            AppendMenuW(
+                                submenu,
+                                flags,
+                                10 + i,
+                                wide(name.replace('&', "&&")).as_ptr(),
+                            );
+                        }
+                        AppendMenuW(submenu, MF_SEPARATOR, 0, std::ptr::null());
+                        let flags = if presets.automatic {
+                            checked(!presets.pinned)
+                        } else {
+                            MF_GRAYED
+                        };
+                        AppendMenuW(submenu, MF_STRING | flags, 5, wide("自动匹配").as_ptr());
+                        AppendMenuW(menu, MF_POPUP, submenu as usize, wide("运行预设").as_ptr());
                         AppendMenuW(menu, MF_STRING, 3, wide("退出").as_ptr());
                         let mut p = std::mem::zeroed();
                         GetCursorPos(&mut p);
@@ -463,6 +492,22 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: usize, l: isize) -> is
                             1 => Some(NativeEvent::Show),
                             2 => Some(NativeEvent::Hide),
                             3 => Some(NativeEvent::Exit),
+                            4 => {
+                                let _ = s.control.send(crate::worker::Command::PinPreset(None));
+                                None
+                            }
+                            5 => {
+                                let _ = s.control.send(crate::worker::Command::ResumeMatching);
+                                None
+                            }
+                            id if id >= 10 => {
+                                if let Some(name) = presets.names.get((id - 10) as usize) {
+                                    let _ = s.control.send(crate::worker::Command::PinPreset(
+                                        Some(name.clone()),
+                                    ));
+                                }
+                                None
+                            }
                             _ => None,
                         };
                         if let Some(e) = e {
