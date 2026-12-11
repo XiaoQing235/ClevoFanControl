@@ -6,7 +6,7 @@ use clevo_fan_control::{
     config::{self, ControlConfig, Point, PowerSource, Preset, Settings, Theme},
     control::linear,
     platform::{self, NativeEvent, Tray},
-    worker::{Command, Event as WorkerEvent, Snapshot, Worker},
+    worker::{Command, Event as WorkerEvent, Worker},
 };
 use fltk::{
     app,
@@ -202,6 +202,27 @@ impl Editor {
             &mut self.draft.gpu_curve
         }
     }
+    fn temperature_bounds(&self, ch: usize) -> (i32, i32) {
+        let i = self.selection[ch];
+        let points = self.curve(ch);
+        let lo = if i == 0 {
+            30
+        } else {
+            points[i - 1].temperature + 1
+        };
+        let hi = points.get(i + 1).map_or(100, |p| p.temperature - 1);
+        (lo, hi)
+    }
+    fn delete_selected(&mut self, ch: usize) -> bool {
+        if self.curve(ch).len() <= 2 {
+            return false;
+        }
+        let i = self.selection[ch];
+        self.curve_mut(ch).remove(i);
+        self.selection[ch] = i.min(self.curve(ch).len() - 1);
+        self.dirty = true;
+        true
+    }
 }
 fn label(text: &str) -> Frame {
     let mut f = Frame::default().with_label(text);
@@ -268,15 +289,30 @@ fn style_button(b: &mut Button, primary: bool) {
         false
     });
 }
-fn style_force_button(b: &mut Button, active: Rc<Cell<bool>>) {
+fn track_hover<W: WidgetBase>(widget: &mut W, redraw_on_click: bool) -> Rc<Cell<bool>> {
     let hovered = Rc::new(Cell::new(false));
-    let draw_hover = hovered.clone();
-    let draw_active = active.clone();
+    let state = hovered.clone();
+    widget.handle(move |w, event| {
+        match event {
+            Event::Enter | Event::Leave => {
+                state.set(event == Event::Enter);
+                w.redraw();
+            }
+            Event::Focus | Event::Unfocus => w.redraw(),
+            Event::Push | Event::Released if redraw_on_click => w.redraw(),
+            _ => {}
+        }
+        false
+    });
+    hovered
+}
+fn style_force_button(b: &mut Button, active: Rc<Cell<bool>>) {
+    let draw_hover = track_hover(b, false);
     b.set_frame(FrameType::FlatBox);
     b.set_label_type(LabelType::None);
     b.draw(move |w| {
         let (x, y, width, height) = (w.x(), w.y(), w.w(), w.h());
-        let is_active = draw_active.get();
+        let is_active = active.get();
         let enabled = w.active_r();
         let fill = if is_active {
             Color::color_average(
@@ -323,17 +359,6 @@ fn style_force_button(b: &mut Button, active: Rc<Cell<bool>>) {
             draw_focus_ring(x, y, width, height);
         }
         draw::pop_clip();
-    });
-    b.handle(move |w, event| {
-        match event {
-            Event::Enter | Event::Leave => {
-                hovered.set(event == Event::Enter);
-                w.redraw();
-            }
-            Event::Focus | Event::Unfocus => w.redraw(),
-            _ => {}
-        }
-        false
     });
 }
 fn section(text: &str) -> Frame {
@@ -397,8 +422,7 @@ fn status_tag(text: &str, dot: Option<Rc<Cell<Color>>>, text_color: Color) -> Fr
 fn style_choice(choice: &mut Choice) {
     choice.set_color(PAPER);
     choice.set_text_color(INK);
-    let hovered = Rc::new(Cell::new(false));
-    let draw_hover = hovered.clone();
+    let draw_hover = track_hover(choice, false);
     choice.draw(move |w| {
         let (x, y, width, height) = (w.x(), w.y(), w.w(), w.h());
         let active = w.active_r();
@@ -425,24 +449,12 @@ fn style_choice(choice: &mut Choice) {
         }
         draw::pop_clip();
     });
-    choice.handle(move |w, event| {
-        match event {
-            Event::Enter | Event::Leave => {
-                hovered.set(event == Event::Enter);
-                w.redraw();
-            }
-            Event::Focus | Event::Unfocus => w.redraw(),
-            _ => {}
-        }
-        false
-    });
 }
 fn style_menu_button(menu: &mut MenuButton) {
     menu.set_frame(FrameType::FlatBox);
     menu.set_color(BTN_SURFACE);
     menu.set_label_color(INK);
-    let hovered = Rc::new(Cell::new(false));
-    let draw_hover = hovered.clone();
+    let draw_hover = track_hover(menu, false);
     menu.draw(move |w| {
         let (x, y, width, height) = (w.x(), w.y(), w.w(), w.h());
         let active = w.active_r();
@@ -469,17 +481,6 @@ fn style_menu_button(menu: &mut MenuButton) {
         }
         draw::pop_clip();
     });
-    menu.handle(move |w, event| {
-        match event {
-            Event::Enter | Event::Leave => {
-                hovered.set(event == Event::Enter);
-                w.redraw();
-            }
-            Event::Focus | Event::Unfocus => w.redraw(),
-            _ => {}
-        }
-        false
-    });
 }
 fn metric(caption: &str, unit: &'static str, color: Color, divider: bool) -> Frame {
     let mut frame = Frame::default().with_label("—");
@@ -496,7 +497,7 @@ fn metric(caption: &str, unit: &'static str, color: Color, divider: bool) -> Fra
             draw::draw_line(w.x(), w.y() + 10, w.x(), w.y() + w.h() - 10);
         }
         let size = UI_TEXT_SIZE.get().clamp(11, 16);
-        let cap_size = (size - 1).max(10);
+        let cap_size = size - 1;
         draw::set_font(Font::Helvetica, cap_size);
         draw::set_draw_color(MUTED);
         draw::draw_text2(
@@ -621,8 +622,7 @@ fn style_checkbox(b: &mut CheckButton, bg: Color) {
     b.set_down_frame(FrameType::NoBox);
     b.set_color(bg);
     b.set_selection_color(ACCENT);
-    let hovered = Rc::new(Cell::new(false));
-    let draw_hover = hovered.clone();
+    let draw_hover = track_hover(b, true);
     b.draw(move |w| {
         let (x, y, width, height) = (w.x(), w.y(), w.w(), w.h());
         let active = w.active_r();
@@ -671,17 +671,6 @@ fn style_checkbox(b: &mut CheckButton, bg: Color) {
         );
         draw::pop_clip();
     });
-    b.handle(move |w, event| {
-        match event {
-            Event::Enter | Event::Leave => {
-                hovered.set(event == Event::Enter);
-                w.redraw();
-            }
-            Event::Focus | Event::Unfocus | Event::Push | Event::Released => w.redraw(),
-            _ => {}
-        }
-        false
-    });
 }
 fn checkbox(text: &str, val: bool, bg: Color) -> CheckButton {
     let mut b = CheckButton::default().with_label(text);
@@ -704,11 +693,7 @@ fn apply_font(group: &mut Group, size: i32) {
         }
     }
 }
-fn hover_box(w: &Frame, x: i32, y: i32, text: &str) {
-    draw::set_font(Font::Helvetica, UI_TEXT_SIZE.get().clamp(11, 16));
-    let (tw, th) = draw::measure(text, false);
-    let width = tw + 18;
-    let height = th + 12;
+fn hover_position(w: &Frame, x: i32, y: i32, width: i32, height: i32) -> (i32, i32) {
     let x = if x + 14 + width <= w.x() + w.w() {
         x + 14
     } else {
@@ -716,6 +701,14 @@ fn hover_box(w: &Frame, x: i32, y: i32, text: &str) {
     }
     .max(w.x() + 2);
     let y = (y - height - 10).clamp(w.y() + 2, (w.y() + w.h() - height - 2).max(w.y() + 2));
+    (x, y)
+}
+fn hover_box(w: &Frame, x: i32, y: i32, text: &str) {
+    draw::set_font(Font::Helvetica, UI_TEXT_SIZE.get().clamp(11, 16));
+    let (tw, th) = draw::measure(text, false);
+    let width = tw + 18;
+    let height = th + 12;
+    let (x, y) = hover_position(w, x, y, width, height);
     draw::push_clip(w.x(), w.y(), w.w(), w.h());
     control_frame(x, y, width, height, SURFACE);
     draw::set_draw_color(INK);
@@ -811,24 +804,15 @@ fn canvas(ch: usize, editor: Rc<RefCell<Editor>>) -> Frame {
             py(points[0].duty),
             bottom,
         );
+        let segment_end_y = |p: &[Point]| py(if e.draft.linear { p[1].duty } else { p[0].duty });
         for p in points.windows(2) {
-            if e.draft.linear {
-                draw_area_segment(
-                    px(p[0].temperature),
-                    py(p[0].duty),
-                    px(p[1].temperature),
-                    py(p[1].duty),
-                    bottom,
-                );
-            } else {
-                draw_area_segment(
-                    px(p[0].temperature),
-                    py(p[0].duty),
-                    px(p[1].temperature),
-                    py(p[0].duty),
-                    bottom,
-                );
-            }
+            draw_area_segment(
+                px(p[0].temperature),
+                py(p[0].duty),
+                px(p[1].temperature),
+                segment_end_y(p),
+                bottom,
+            );
         }
         let last = points.last().unwrap();
         draw_area_segment(
@@ -904,20 +888,13 @@ fn canvas(ch: usize, editor: Rc<RefCell<Editor>>) -> Frame {
             py(points[0].duty),
         );
         for p in points.windows(2) {
-            if e.draft.linear {
-                draw::draw_line(
-                    px(p[0].temperature),
-                    py(p[0].duty),
-                    px(p[1].temperature),
-                    py(p[1].duty),
-                );
-            } else {
-                draw::draw_line(
-                    px(p[0].temperature),
-                    py(p[0].duty),
-                    px(p[1].temperature),
-                    py(p[0].duty),
-                );
+            draw::draw_line(
+                px(p[0].temperature),
+                py(p[0].duty),
+                px(p[1].temperature),
+                segment_end_y(p),
+            );
+            if !e.draft.linear {
                 draw::draw_line(
                     px(p[1].temperature),
                     py(p[0].duty),
@@ -1004,24 +981,16 @@ fn canvas(ch: usize, editor: Rc<RefCell<Editor>>) -> Frame {
                     e.selection[ch] = i;
                     e.dirty = true;
                 }
-                w.redraw();
                 true
             }
             Event::Drag if dragging => {
                 let i = e.selection[ch];
-                let p = e.curve(ch);
-                let lo = if i == 0 { 30 } else { p[i - 1].temperature + 1 };
-                let hi = if i + 1 == p.len() {
-                    100
-                } else {
-                    p[i + 1].temperature - 1
-                };
+                let (lo, hi) = e.temperature_bounds(ch);
                 e.curve_mut(ch)[i] = Point {
                     temperature: temp.clamp(lo, hi),
                     duty,
                 };
                 e.dirty = true;
-                w.redraw();
                 true
             }
             Event::Released => {
@@ -1045,18 +1014,12 @@ fn canvas(ch: usize, editor: Rc<RefCell<Editor>>) -> Frame {
                 } else {
                     1
                 };
-                if key == Key::Delete && e.curve(ch).len() > 2 {
-                    e.curve_mut(ch).remove(i);
-                    e.selection[ch] = i.min(e.curve(ch).len() - 1);
-                    e.dirty = true;
+                if key == Key::Delete {
+                    if !e.delete_selected(ch) {
+                        return false;
+                    }
                 } else if [Key::Left, Key::Right, Key::Up, Key::Down].contains(&key) {
-                    let p = e.curve(ch);
-                    let lo = if i == 0 { 30 } else { p[i - 1].temperature + 1 };
-                    let hi = if i + 1 == p.len() {
-                        100
-                    } else {
-                        p[i + 1].temperature - 1
-                    };
+                    let (lo, hi) = e.temperature_bounds(ch);
                     let p = &mut e.curve_mut(ch)[i];
                     if key == Key::Left {
                         p.temperature = (p.temperature - n).max(lo)
@@ -1144,6 +1107,13 @@ impl Fields {
         e.draft.force_temp = self.threshold.value() as i32;
         e.draft.linear = self.linear.value();
         e.draft.soft_control = self.soft.value();
+    }
+}
+fn capture(window: &mut Window, filename: &str) {
+    if let Ok(image) = draw::capture_window(window) {
+        let mut bytes = format!("P6\n{} {}\n255\n", image.data_w(), image.data_h()).into_bytes();
+        bytes.extend_from_slice(&image.to_rgb_data());
+        let _ = std::fs::write(std::env::temp_dir().join(filename), bytes);
     }
 }
 pub fn startup_error(message: &str) {
@@ -1503,7 +1473,6 @@ pub fn run(
         Action::Edit,
         tx,
     );
-    interval.set_step(1.);
     interval.set_tooltip("200–10000 ms/次，保存并应用后生效");
     row.fixed(&interval, 150);
     row.end();
@@ -1627,15 +1596,21 @@ pub fn run(
         &mut settings_root.as_group().unwrap(),
         settings.font_size * 4 / 3,
     );
-    let text_size = settings.font_size * 4 / 3;
-    fields.text_size(text_size);
-    choice.set_text_size(text_size);
-    more.set_text_size(text_size);
-    for (n, t, d) in &mut numbers {
-        n.set_text_size(text_size);
-        t.set_text_size(text_size);
-        d.set_text_size(text_size);
-    }
+    let size_inputs = |size: i32,
+                       fields: &mut Fields,
+                       choice: &mut Choice,
+                       more: &mut MenuButton,
+                       numbers: &mut [(Spinner, Spinner, Spinner)]| {
+        fields.text_size(size);
+        choice.set_text_size(size);
+        more.set_text_size(size);
+        for (n, t, d) in numbers {
+            n.set_text_size(size);
+            t.set_text_size(size);
+            d.set_text_size(size);
+        }
+    };
+    size_inputs(init_size, &mut fields, &mut choice, &mut more, &mut numbers);
     win.set_screen_num(app::screen_num_inside((
         window_placement.x,
         window_placement.y,
@@ -1664,7 +1639,7 @@ pub fn run(
     let mut exiting = false;
     let mut exit_after_save = false;
     let mut stopped = false;
-    let mut last_snapshot: Option<Snapshot> = None;
+    let mut description = None;
     let mut force_request_id = 0;
     let mut startup_hide_pending = settings.start_to_tray && !smoke && load_error.is_none();
     let began = Instant::now();
@@ -1747,21 +1722,6 @@ pub fn run(
                     if let Some(e) = &s.error {
                         notice.set_label(e)
                     }
-                    let display = |ch: usize| {
-                        let name = if ch == 0 { "CPU" } else { "GPU" };
-                        if let Some(c) = s.sample.as_ref().and_then(|x| x.channels.get(ch)) {
-                            format!(
-                                "{name}  {}°C   实际 {}%   {} RPM\n目标 {}% · 节点 {}",
-                                c.temperature,
-                                c.duty,
-                                c.rpm.map_or("--".into(), |r| r.to_string()),
-                                s.targets.get(ch).map_or("--".into(), ToString::to_string),
-                                s.levels.get(ch).map_or("--".into(), ToString::to_string)
-                            )
-                        } else {
-                            format!("{name}   -- °C    -- %    -- RPM")
-                        }
-                    };
                     for (ch, metrics) in readings.iter_mut().enumerate() {
                         let reading = s.sample.as_ref().and_then(|sample| sample.channels.get(ch));
                         let values = [
@@ -1778,14 +1738,28 @@ pub fn run(
                             }
                         }
                     }
-                    let tip = format!(
-                        "ClevoFanControl · {}\n{}\n{}",
-                        s.mode,
-                        display(0).replace('\n', " "),
-                        display(1).replace('\n', " ")
-                    );
                     if let Some(t) = &tray {
-                        t.update(tip)
+                        let display = |ch: usize| {
+                            let name = if ch == 0 { "CPU" } else { "GPU" };
+                            if let Some(c) = s.sample.as_ref().and_then(|x| x.channels.get(ch)) {
+                                format!(
+                                    "{name}  {}°C   实际 {}%   {} RPM 目标 {}% · 节点 {}",
+                                    c.temperature,
+                                    c.duty,
+                                    c.rpm.map_or("--".into(), |r| r.to_string()),
+                                    s.targets.get(ch).map_or("--".into(), ToString::to_string),
+                                    s.levels.get(ch).map_or("--".into(), ToString::to_string)
+                                )
+                            } else {
+                                format!("{name}   -- °C    -- %    -- RPM")
+                            }
+                        };
+                        t.update(format!(
+                            "ClevoFanControl · {}\n{}\n{}",
+                            s.mode,
+                            display(0),
+                            display(1)
+                        ));
                     }
                     {
                         let mut e = editor.borrow_mut();
@@ -1808,7 +1782,7 @@ pub fn run(
                             win.hide();
                         }
                     }
-                    last_snapshot = Some(s);
+                    description = Some(s.description);
                 }
                 WorkerEvent::ConnectionFailed(error) => {
                     if !exiting && dialogs::connection_failed(&error, &nrx, tx) {
@@ -1860,21 +1834,10 @@ pub fn run(
             }
         }
         if smoke && began.elapsed() > Duration::from_secs(3) && !exiting {
-            if let Ok(image) = draw::capture_window(&mut win) {
-                let mut bytes =
-                    format!("P6\n{} {}\n255\n", image.data_w(), image.data_h()).into_bytes();
-                bytes.extend_from_slice(&image.to_rgb_data());
-                let _ = std::fs::write(std::env::temp_dir().join("clevo-fltk-smoke.ppm"), bytes);
-            }
+            capture(&mut win, "clevo-fltk-smoke.ppm");
             settings_window.show();
             app::check();
-            if let Ok(image) = draw::capture_window(&mut settings_window) {
-                let mut bytes =
-                    format!("P6\n{} {}\n255\n", image.data_w(), image.data_h()).into_bytes();
-                bytes.extend_from_slice(&image.to_rgb_data());
-                let _ =
-                    std::fs::write(std::env::temp_dir().join("clevo-settings-smoke.ppm"), bytes);
-            }
+            capture(&mut settings_window, "clevo-settings-smoke.ppm");
             settings_window.hide();
             dialogs::capture_preview(&format!(
                 "演示模式（未连接硬件）\n\n长路径换行检查\nC:\\Program Files\\WindowsApps\\CLEVOCO.FnhotkeysandOSD_7.88.1.0_x64__6h6z29zh29qx0\\FnKey\\InsydeDCHU.dll\n\n配置文件\n{}",
@@ -1937,17 +1900,9 @@ pub fn run(
                     editor.borrow_mut().dirty = true;
                     let size = fields.font.value() as i32;
                     let text_size = size * 4 / 3;
-                    UI_TEXT_SIZE.set(text_size);
                     apply_font(&mut root.as_group().unwrap(), text_size);
                     apply_font(&mut settings_root.as_group().unwrap(), text_size);
-                    fields.text_size(text_size);
-                    choice.set_text_size(text_size);
-                    more.set_text_size(text_size);
-                    for (n, t, d) in &mut numbers {
-                        n.set_text_size(text_size);
-                        t.set_text_size(text_size);
-                        d.set_text_size(text_size);
-                    }
+                    size_inputs(text_size, &mut fields, &mut choice, &mut more, &mut numbers);
                     header.fixed(&running, tag_width(&running.label(), 22, text_size));
                     header.fixed(&mode, tag_width(&mode.label(), 34, text_size));
                     header.fixed(&edit_caption, estimate_text_width("编辑：", text_size) + 6);
@@ -2008,10 +1963,8 @@ pub fn run(
                         *e.curve_mut(ch) = config::default_curve();
                         e.selection[ch] = 0;
                         e.dirty = true;
-                    } else if op < 0 && p.len() > 2 {
-                        e.curve_mut(ch).remove(i);
-                        e.selection[ch] = i.min(e.curve(ch).len() - 1);
-                        e.dirty = true;
+                    } else if op < 0 {
+                        e.delete_selected(ch);
                     } else if op > 0 && p.len() < 16 {
                         let t = if i + 1 < p.len() {
                             (p[i].temperature + p[i + 1].temperature) / 2
@@ -2103,9 +2056,9 @@ pub fn run(
                     notice.set_label("正在保存设置…");
                     let result_tx = saved_tx.clone();
                     let p = path.clone();
-                    let previous = settings.clone();
+                    let previous_autorun = settings.auto_run;
                     std::thread::spawn(move || {
-                        let changed = candidate.auto_run != previous.auto_run;
+                        let changed = candidate.auto_run != previous_autorun;
                         let result = (|| {
                             if save_draft && (changed || candidate.auto_run) {
                                 platform::set_autorun(candidate.auto_run)
@@ -2114,7 +2067,7 @@ pub fn run(
                             if let Err(e) = candidate.save(&p) {
                                 if save_draft
                                     && changed
-                                    && let Err(rollback) = platform::set_autorun(previous.auto_run)
+                                    && let Err(rollback) = platform::set_autorun(previous_autorun)
                                 {
                                     return Err(format!("{e}；自启动回滚失败：{rollback}"));
                                 }
@@ -2125,59 +2078,84 @@ pub fn run(
                         let _ = result_tx.send((candidate, result));
                     });
                 }
-                Action::Load => {
-                    if (editor.borrow().dirty || fields.appearance_dirty(&settings))
-                        && dialogs::confirm(
-                            &nrx,
-                            tx,
-                            "放弃当前未保存编辑并重新加载？",
-                            "取消",
-                            "重新加载",
-                            "",
-                        ) != Some(1)
-                    {
-                        continue;
-                    }
-                    match Settings::load(&path) {
-                        Ok(s) => {
-                            settings = s;
-                            {
-                                let mut e = editor.borrow_mut();
-                                e.draft = settings.global.clone();
-                                e.target = None;
-                                e.dirty = false;
-                                e.selection = [0, 0];
-                            }
-                            fields.load(&settings.global);
-                            fields.font.set_value(settings.font_size as f64);
-                            fields
-                                .history_points
-                                .set_value(settings.history_points as f64);
-                            history.borrow_mut().set_capacity(settings.history_points);
-                            fields.text_size(settings.font_size * 4 / 3);
-                            apply_font(&mut root.as_group().unwrap(), settings.font_size * 4 / 3);
-                            apply_font(
-                                &mut settings_root.as_group().unwrap(),
-                                settings.font_size * 4 / 3,
-                            );
-                            fields.theme.set_value(theme_value(settings.theme));
-                            apply_theme(settings.theme);
-                            load_family_choice(
-                                &mut fields.family,
-                                &settings.font_family,
-                                &fields.installed_fonts,
-                            );
-                            apply_family(settings.font_family.clone());
-                            fields.autorun.set_value(settings.auto_run);
-                            fields.close.set_value(settings.close_to_tray);
-                            fields.start_to_tray.set_value(settings.start_to_tray);
-                            fields.auto.set_value(settings.auto_switch);
-                            let _ = worker.tx.send(Command::Settings(settings.clone()));
-                            let _ = worker.tx.send(Command::Select(None));
-                            refresh_choices(&mut choice, &settings, &None);
+                Action::Load | Action::Import => {
+                    let importing = matches!(action, Action::Import);
+                    let loaded = if importing {
+                        let mut chooser = dialog::NativeFileChooser::new(
+                            dialog::NativeFileChooserType::BrowseFile,
+                        );
+                        chooser.set_filter("JSON\t*.json");
+                        chooser.show();
+                        let file = chooser.filename();
+                        if !file.is_file() {
+                            continue;
                         }
-                        Err(e) => dialogs::alert(&nrx, tx, &e),
+                        config::import_legacy(&file)
+                    } else {
+                        if (editor.borrow().dirty || fields.appearance_dirty(&settings))
+                            && dialogs::confirm(
+                                &nrx,
+                                tx,
+                                "放弃当前未保存编辑并重新加载？",
+                                &["取消", "重新加载"],
+                            ) != Some(1)
+                        {
+                            continue;
+                        }
+                        Settings::load(&path)
+                    };
+                    let mut loaded = match loaded {
+                        Ok(s) => s,
+                        Err(e) => {
+                            dialogs::alert(&nrx, tx, &e);
+                            continue;
+                        }
+                    };
+                    if importing {
+                        loaded.compatibility = settings.compatibility.clone();
+                        loaded.start_to_tray = settings.start_to_tray;
                     }
+                    settings = loaded;
+                    {
+                        let mut e = editor.borrow_mut();
+                        e.draft = settings.global.clone();
+                        e.target = None;
+                        e.dirty = importing;
+                        e.selection = [0, 0];
+                    }
+                    fields.load(&settings.global);
+                    fields.font.set_value(settings.font_size as f64);
+                    fields
+                        .history_points
+                        .set_value(settings.history_points as f64);
+                    history.borrow_mut().set_capacity(settings.history_points);
+                    fields.text_size(settings.font_size * 4 / 3);
+                    apply_font(&mut root.as_group().unwrap(), settings.font_size * 4 / 3);
+                    apply_font(
+                        &mut settings_root.as_group().unwrap(),
+                        settings.font_size * 4 / 3,
+                    );
+                    fields.theme.set_value(theme_value(settings.theme));
+                    apply_theme(settings.theme);
+                    load_family_choice(
+                        &mut fields.family,
+                        &settings.font_family,
+                        &fields.installed_fonts,
+                    );
+                    apply_family(settings.font_family.clone());
+                    fields.autorun.set_value(settings.auto_run);
+                    fields.close.set_value(settings.close_to_tray);
+                    fields.start_to_tray.set_value(settings.start_to_tray);
+                    fields.auto.set_value(settings.auto_switch);
+                    if importing {
+                        notice.set_label(
+                            "已导入草稿；接管、强冷、自启动与自动规则均未启用。保存后生效。",
+                        );
+                    } else {
+                        let _ = worker.tx.send(Command::Settings(settings.clone()));
+                        let _ = worker.tx.send(Command::Select(None));
+                    }
+                    refresh_choices(&mut choice, &settings, &None);
                 }
                 Action::Global | Action::Select => {
                     if editor.borrow().dirty
@@ -2185,27 +2163,19 @@ pub fn run(
                             &nrx,
                             tx,
                             "切换编辑对象将放弃当前草稿。",
-                            "取消",
-                            "切换",
-                            "",
+                            &["取消", "切换"],
                         ) != Some(1)
                     {
                         refresh_choices(&mut choice, &settings, &editor.borrow().target);
                         continue;
                     }
-                    let target = if matches!(action, Action::Global) {
+                    let preset = if matches!(action, Action::Global) {
                         None
                     } else {
-                        settings
-                            .presets
-                            .get((choice.value() - 1) as usize)
-                            .map(|p| p.name.clone())
+                        settings.presets.get((choice.value() - 1) as usize)
                     };
-                    let cfg = target
-                        .as_ref()
-                        .and_then(|a| settings.presets.iter().find(|p| &p.name == a))
-                        .map(|p| p.control.clone())
-                        .unwrap_or_else(|| settings.global.clone());
+                    let target = preset.map(|p| p.name.clone());
+                    let cfg = preset.map_or(&settings.global, |p| &p.control);
                     {
                         let mut e = editor.borrow_mut();
                         e.target = target.clone();
@@ -2213,60 +2183,9 @@ pub fn run(
                         e.selection = [0, 0];
                         e.dirty = false;
                     }
-                    fields.load(&cfg);
+                    fields.load(cfg);
                     refresh_choices(&mut choice, &settings, &target);
                     let _ = worker.tx.send(Command::Select(target));
-                }
-                Action::Import => {
-                    let mut chooser =
-                        dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseFile);
-                    chooser.set_filter("JSON\t*.json");
-                    chooser.show();
-                    let file = chooser.filename();
-                    if file.is_file() {
-                        match config::import_legacy(&file) {
-                            Ok(mut s) => {
-                                s.compatibility = settings.compatibility.clone();
-                                s.start_to_tray = settings.start_to_tray;
-                                settings = s;
-                                let mut e = editor.borrow_mut();
-                                e.draft = settings.global.clone();
-                                e.target = None;
-                                e.selection = [0, 0];
-                                e.dirty = true;
-                                fields.load(&e.draft);
-                                fields.autorun.set_value(false);
-                                fields.auto.set_value(false);
-                                fields.close.set_value(settings.close_to_tray);
-                                fields.start_to_tray.set_value(settings.start_to_tray);
-                                fields.font.set_value(settings.font_size as f64);
-                                fields
-                                    .history_points
-                                    .set_value(settings.history_points as f64);
-                                history.borrow_mut().set_capacity(settings.history_points);
-                                fields.text_size(settings.font_size * 4 / 3);
-                                apply_font(
-                                    &mut root.as_group().unwrap(),
-                                    settings.font_size * 4 / 3,
-                                );
-                                apply_font(
-                                    &mut settings_root.as_group().unwrap(),
-                                    settings.font_size * 4 / 3,
-                                );
-                                fields.theme.set_value(theme_value(settings.theme));
-                                apply_theme(settings.theme);
-                                load_family_choice(
-                                    &mut fields.family,
-                                    &settings.font_family,
-                                    &fields.installed_fonts,
-                                );
-                                apply_family(settings.font_family.clone());
-                                refresh_choices(&mut choice, &settings, &None);
-                                notice.set_label("已导入草稿；接管、强冷、自启动与自动规则均未启用。保存后生效。");
-                            }
-                            Err(e) => dialogs::alert(&nrx, tx, &e),
-                        }
-                    }
                 }
                 Action::Presets => {
                     let draft = editor.borrow().draft.clone();
@@ -2296,10 +2215,7 @@ pub fn run(
                 Action::About => {
                     let details = format!(
                         "{}\n\n配置文件\n{}",
-                        last_snapshot
-                            .as_ref()
-                            .map(|s| s.description.as_str())
-                            .unwrap_or("硬件未连接"),
+                        description.as_deref().unwrap_or("硬件未连接"),
                         path.display()
                     );
                     dialogs::about(&details, &nrx, tx);
@@ -2316,9 +2232,7 @@ pub fn run(
                             &nrx,
                             tx,
                             "有未保存修改。",
-                            "取消",
-                            "保存后退出",
-                            "不保存退出",
+                            &["取消", "保存后退出", "不保存退出"],
                         ) {
                             Some(1) => {
                                 exit_after_save = true;

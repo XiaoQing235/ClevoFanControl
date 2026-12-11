@@ -159,9 +159,9 @@ pub fn run(program: &str, args: &[&str]) -> Result<String> {
     let out_reader = read(Box::new(stdout));
     let err_reader = read(Box::new(stderr));
     let start = Instant::now();
-    loop {
-        if child.try_wait().map_err(|e| e.to_string())?.is_some() {
-            break;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
         }
         if start.elapsed() > Duration::from_secs(20) {
             let _ = child.kill();
@@ -169,16 +169,15 @@ pub fn run(program: &str, args: &[&str]) -> Result<String> {
             return Err("系统命令执行超时".into());
         }
         std::thread::sleep(Duration::from_millis(50));
-    }
-    let status = child.wait().map_err(|e| e.to_string())?;
-    let stdout = out_reader
-        .join()
-        .map_err(|_| "读取命令输出失败")?
-        .map_err(|e| e.to_string())?;
-    let stderr = err_reader
-        .join()
-        .map_err(|_| "读取命令输出失败")?
-        .map_err(|e| e.to_string())?;
+    };
+    let collect = |reader: std::thread::JoinHandle<std::io::Result<Vec<u8>>>| {
+        reader
+            .join()
+            .map_err(|_| "读取命令输出失败")?
+            .map_err(|e| e.to_string())
+    };
+    let stdout = collect(out_reader)?;
+    let stderr = collect(err_reader)?;
     if !status.success() {
         return Err(format!(
             "{program}: {} {}",

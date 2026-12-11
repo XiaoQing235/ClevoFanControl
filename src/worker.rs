@@ -90,6 +90,24 @@ fn open(
         Ok(Box::new(hardware))
     }
 }
+fn sample_with_retry(
+    h: &mut dyn Hardware,
+    previous: Option<&Sample>,
+) -> crate::config::Result<Sample> {
+    let sample = h.sample()?;
+    let jump = previous.is_some_and(|old| {
+        old.channels
+            .iter()
+            .zip(&sample.channels)
+            .any(|(a, b)| (a.temperature - b.temperature).abs() > 30)
+    });
+    if jump {
+        thread::sleep(Duration::from_secs(1));
+        h.sample()
+    } else {
+        Ok(sample)
+    }
+}
 fn run(
     mut settings: Settings,
     initial: std::result::Result<Box<dyn Hardware>, String>,
@@ -307,83 +325,53 @@ fn run(
             output.clear();
             last_written.clear();
         }
-        if !suspended && hardware.is_none() && Instant::now() >= next_sample {
+        if !suspended && Instant::now() >= next_sample {
             next_sample = Instant::now() + Duration::from_secs_f64(cfg.update_interval);
-            let _ = tx.send(Event::Sample(None));
-        }
-        if !suspended && let Some(h) = hardware.as_mut() {
-            if Instant::now() >= next_sample {
-                next_sample = Instant::now() + Duration::from_secs_f64(cfg.update_interval);
-                match h.sample() {
+            if let Some(h) = hardware.as_deref_mut() {
+                match sample_with_retry(h, sample.as_ref()) {
                     Ok(s) => {
-                        // A sample jump is retried once before it can drive the next control decision.
-                        let jump = sample.as_ref().is_some_and(|old| {
-                            old.channels
-                                .iter()
-                                .zip(&s.channels)
-                                .any(|(a, b)| (a.temperature - b.temperature).abs() > 30)
-                        });
-                        let result = if jump {
-                            thread::sleep(Duration::from_secs(1));
-                            h.sample()
-                        } else {
-                            Ok(s)
-                        };
-                        match result {
-                            Ok(s) => {
-                                if force
-                                    && cool_complete(
-                                        &s.channels
-                                            .iter()
-                                            .map(|c| c.temperature)
-                                            .collect::<Vec<_>>(),
-                                        cfg.force_temp,
-                                    )
-                                {
-                                    force = false;
-                                    let _ = tx.send(Event::Control("强制冷却完成".into()));
-                                    let _ = tx.send(Event::CoolingDone(force_request_id));
+                        if force
+                            && cool_complete(
+                                &s.channels.iter().map(|c| c.temperature).collect::<Vec<_>>(),
+                                cfg.force_temp,
+                            )
+                        {
+                            force = false;
+                            let _ = tx.send(Event::Control("强制冷却完成".into()));
+                            let _ = tx.send(Event::CoolingDone(force_request_id));
+                        }
+                        targets = s
+                            .channels
+                            .iter()
+                            .take(2)
+                            .enumerate()
+                            .map(|(idx, c)| {
+                                if force {
+                                    95
+                                } else {
+                                    let curve = if idx == 0 {
+                                        &cfg.cpu_curve
+                                    } else {
+                                        &cfg.gpu_curve
+                                    };
+                                    states[idx].evaluate(curve, c.temperature, &cfg)
                                 }
-                                targets = s
-                                    .channels
-                                    .iter()
-                                    .take(2)
-                                    .enumerate()
-                                    .map(|(i, c)| {
-                                        if force {
-                                            95
-                                        } else {
-                                            let idx = i.min(1);
-                                            let curve = if idx == 0 {
-                                                &cfg.cpu_curve
-                                            } else {
-                                                &cfg.gpu_curve
-                                            };
-                                            states[idx].evaluate(curve, c.temperature, &cfg)
-                                        }
-                                    })
-                                    .collect();
-                                if s.channels.len() == 3 {
-                                    targets.push(targets[1]);
-                                }
-                                if output.len() != targets.len() {
-                                    output = s.channels.iter().map(|c| c.duty).collect();
-                                }
-                                // Readback, rather than only the last target, detects external CC changes.
-                                if s.channels.iter().map(|c| c.duty).ne(output.iter().copied()) {
-                                    correction_pending |= !last_written.is_empty() && owned;
-                                    last_written.clear();
-                                }
-                                sample = Some(s);
-                                if !fault {
-                                    error = None;
-                                }
-                            }
-                            Err(e) => {
-                                error = Some(e);
-                                sample = None;
-                                fault = true;
-                            }
+                            })
+                            .collect();
+                        if s.channels.len() == 3 {
+                            targets.push(targets[1]);
+                        }
+                        if output.len() != targets.len() {
+                            output = s.channels.iter().map(|c| c.duty).collect();
+                        }
+                        // Readback, rather than only the last target, detects external CC changes.
+                        if s.channels.iter().map(|c| c.duty).ne(output.iter().copied()) {
+                            correction_pending |= !last_written.is_empty() && owned;
+                            last_written.clear();
+                        }
+                        sample = Some(s);
+                        if !fault {
+                            error = None;
                         }
                     }
                     Err(e) => {
@@ -392,8 +380,10 @@ fn run(
                         fault = true;
                     }
                 }
-                let _ = tx.send(Event::Sample(sample.clone()));
             }
+            let _ = tx.send(Event::Sample(sample.clone()));
+        }
+        if !suspended && let Some(h) = hardware.as_mut() {
             // Process newly queued commands before any actuator operation, including restore.
             if let Ok(c) = rx.try_recv() {
                 pending = Some(c);
@@ -438,14 +428,14 @@ fn run(
                             }
                         }
                         Err(e) => {
-                            error = Some(e);
                             fault = true;
-                            if let Err(e) = h.automatic() {
-                                error =
-                                    Some(format!("{}；{e}", error.as_deref().unwrap_or_default()))
-                            } else {
-                                owned = false;
-                            }
+                            error = Some(match h.automatic() {
+                                Ok(()) => {
+                                    owned = false;
+                                    e
+                                }
+                                Err(restore) => format!("{e}；{restore}"),
+                            });
                         }
                     }
                 }
@@ -492,14 +482,18 @@ mod tests {
         restores: usize,
         temps: Vec<i32>,
         duties: Vec<i32>,
-        fail: bool,
+        samples_before_failure: Option<usize>,
+        fail_control: bool,
     }
     struct Mock(Arc<Mutex<State>>);
     impl Hardware for Mock {
         fn sample(&mut self) -> Result<Sample, String> {
-            let s = self.0.lock().unwrap();
-            if s.fail {
-                return Err("sample unavailable".into());
+            let mut s = self.0.lock().unwrap();
+            if let Some(remaining) = &mut s.samples_before_failure {
+                if *remaining == 0 {
+                    return Err("sample unavailable".into());
+                }
+                *remaining -= 1;
             }
             Ok(Sample {
                 at: Instant::now(),
@@ -517,12 +511,19 @@ mod tests {
         }
         fn write(&mut self, d: &[i32]) -> Result<(), String> {
             let mut s = self.0.lock().unwrap();
+            if s.fail_control {
+                return Err("write failed".into());
+            }
             s.duties = d.to_vec();
             s.writes.push(d.to_vec());
             Ok(())
         }
         fn automatic(&mut self) -> Result<(), String> {
-            self.0.lock().unwrap().restores += 1;
+            let mut s = self.0.lock().unwrap();
+            s.restores += 1;
+            if std::mem::take(&mut s.fail_control) {
+                return Err("restore failed".into());
+            }
             Ok(())
         }
         fn description(&self) -> String {
@@ -572,12 +573,14 @@ mod tests {
             auto_switch: true,
             ..Default::default()
         };
-        settings.presets.push(crate::config::Preset {
-            name: "Game".into(),
-            process_pattern: "*".into(),
-            power_source: None,
-            control: settings.global.clone(),
-        });
+        for name in ["Game", "Fallback"] {
+            settings.presets.push(crate::config::Preset {
+                name: name.into(),
+                process_pattern: "*".into(),
+                power_source: None,
+                control: settings.global.clone(),
+            });
+        }
         let (_, tx, rx, join) = start(settings, vec![60, 60]);
         let is_active = |event: &Event, name: Option<&str>| matches!(event, Event::Snapshot(s) if s.active.as_deref() == name);
         until(&rx, |e| is_active(e, Some("Game")));
@@ -641,7 +644,7 @@ mod tests {
     fn sampling_events_include_failures_but_not_status_refreshes() {
         let (state, tx, rx, j) = start(Settings::default(), vec![50, 60]);
         until(&rx, |e| matches!(e, Event::Sample(Some(_))));
-        state.lock().unwrap().fail = true;
+        state.lock().unwrap().samples_before_failure = Some(0);
         let deadline = Instant::now() + Duration::from_millis(350);
         let mut snapshots = 0;
         while Instant::now() < deadline {
@@ -653,7 +656,7 @@ mod tests {
         }
         assert!(snapshots > 0);
         until(&rx, |e| matches!(e, Event::Sample(None)));
-        state.lock().unwrap().fail = false;
+        state.lock().unwrap().samples_before_failure = None;
         until(&rx, |e| matches!(e, Event::Sample(Some(_))));
         stop(tx, rx, j);
     }
@@ -682,20 +685,50 @@ mod tests {
             &rx,
             |e| matches!(e,Event::Snapshot(s) if s.mode=="软件曲线"),
         );
-        state.lock().unwrap().fail = true;
+        {
+            let mut s = state.lock().unwrap();
+            s.temps[0] = 85;
+            s.samples_before_failure = Some(1);
+        }
+        until(&rx, |e| {
+            assert!(!matches!(e, Event::Sample(Some(s)) if s.channels[0].temperature == 85));
+            matches!(e, Event::Sample(None))
+        });
         until(
             &rx,
             |e| matches!(e,Event::Snapshot(s) if s.mode=="不可用"&&s.sample.is_none()),
         );
         assert_eq!(state.lock().unwrap().restores, 1);
         let writes = state.lock().unwrap().writes.len();
-        state.lock().unwrap().fail = false;
+        state.lock().unwrap().samples_before_failure = None;
         until(
             &rx,
             |e| matches!(e,Event::Snapshot(s) if s.sample.is_some()),
         );
         assert_eq!(state.lock().unwrap().writes.len(), writes);
         stop(tx, rx, j);
+    }
+    #[test]
+    fn failed_write_and_restore_report_both_errors_and_retry_restore() {
+        let mut s = Settings::default();
+        s.global.take_over = true;
+        let (state, tx, rx, j) = start(s, vec![60, 60]);
+        until(
+            &rx,
+            |e| matches!(e, Event::Snapshot(s) if s.mode == "软件曲线"),
+        );
+        {
+            let mut s = state.lock().unwrap();
+            s.duties[0] = 55;
+            s.fail_control = true;
+        }
+        until(
+            &rx,
+            |e| matches!(e, Event::Snapshot(s) if s.error.as_deref() == Some("write failed；restore failed")),
+        );
+        until(&rx, |_| state.lock().unwrap().restores == 2);
+        stop(tx, rx, j);
+        assert_eq!(state.lock().unwrap().restores, 2);
     }
     #[test]
     fn readback_detects_external_override_after_target_is_stable() {

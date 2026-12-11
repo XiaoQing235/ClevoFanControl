@@ -87,7 +87,7 @@ pub(super) fn colors(dark: bool) {
 fn hover_card(w: &Frame, x: i32, y: i32, rows: &[(Color, String)]) {
     let text_size = UI_TEXT_SIZE.get().clamp(11, 16);
     draw::set_font(Font::Helvetica, text_size);
-    let line_height = (text_size + 5).max(16);
+    let line_height = text_size + 5;
     let max_text_w = rows
         .iter()
         .map(|(_, text)| draw::measure(text, false).0)
@@ -96,13 +96,7 @@ fn hover_card(w: &Frame, x: i32, y: i32, rows: &[(Color, String)]) {
     let dot = 7;
     let width = max_text_w + dot + 26;
     let height = rows.len() as i32 * line_height + 12;
-    let x = if x + 14 + width <= w.x() + w.w() {
-        x + 14
-    } else {
-        x - width - 14
-    }
-    .max(w.x() + 2);
-    let y = (y - height - 10).clamp(w.y() + 2, (w.y() + w.h() - height - 2).max(w.y() + 2));
+    let (x, y) = hover_position(w, x, y, width, height);
     draw::push_clip(w.x(), w.y(), w.w(), w.h());
     control_frame(x, y, width, height, SURFACE);
     for (idx, (color, text)) in rows.iter().enumerate() {

@@ -2,6 +2,37 @@
 use super::*;
 use fltk::text::{TextBuffer, TextDisplay, WrapMode};
 
+fn dialog_text(text: &str) -> (TextDisplay, TextBuffer) {
+    let mut display = TextDisplay::default();
+    display.set_frame(FrameType::NoBox);
+    display.set_color(PAPER);
+    display.set_text_color(INK);
+    display.set_text_font(Font::Helvetica);
+    display.set_text_size(UI_TEXT_SIZE.get());
+    display.wrap_mode(WrapMode::AtBounds, 0);
+    let mut buffer = TextBuffer::default();
+    buffer.set_text(text);
+    display.set_buffer(buffer.clone());
+    (display, buffer)
+}
+
+fn handle_native(
+    window: &mut Window,
+    native: &mpsc::Receiver<NativeEvent>,
+    parent: app::Sender<Action>,
+) {
+    while let Ok(event) = native.try_recv() {
+        match event {
+            NativeEvent::Exit => {
+                parent.send(Action::Exit);
+                window.hide();
+            }
+            NativeEvent::Show => window.show(),
+            NativeEvent::Hide => {}
+        }
+    }
+}
+
 pub(super) fn compatibility(
     initial: &config::CompatibilityConfig,
     worker: &mpsc::Sender<Command>,
@@ -43,19 +74,10 @@ pub(super) fn compatibility(
     });
     row.end();
     column.fixed(&row, 42);
-    let mut message = TextDisplay::default();
-    message.set_frame(FrameType::NoBox);
-    message.set_color(PAPER);
-    message.set_text_color(INK);
-    message.set_text_font(Font::Helvetica);
-    message.set_text_size(size);
-    message.wrap_mode(WrapMode::AtBounds, 0);
-    let mut message_buffer = TextBuffer::default();
-    message_buffer.set_text(
+    let (_, mut message_buffer) = dialog_text(
         "请选择本机厂商的 InsydeDCHU.dll，或留空让程序自动查找。\n\
          「测试连接」会读取风扇遥测。通过后点「确定」，回到主界面「保存并应用」，再选「更多 → 重试连接」。",
     );
-    message.set_buffer(message_buffer.clone());
     let mut row = Flex::default().row();
     row.set_pad(12);
     let mut test = Button::default().with_label("测试连接");
@@ -134,16 +156,7 @@ pub(super) fn compatibility(
             pending.borrow_mut().take();
             test.activate();
         }
-        while let Ok(event) = native.try_recv() {
-            match event {
-                NativeEvent::Exit => {
-                    parent.send(Action::Exit);
-                    window.hide();
-                }
-                NativeEvent::Show => window.show(),
-                _ => {}
-            }
-        }
+        handle_native(&mut window, native, parent);
     }
     let answer = result.borrow_mut().take();
     Window::delete(window);
@@ -177,31 +190,16 @@ impl DialogView {
         heading.set_label_font(Font::HelveticaBold);
         heading.set_label_size(size + 5);
         column.fixed(&heading, size + 16);
-        let mut content = TextDisplay::default();
-        content.set_frame(FrameType::NoBox);
-        content.set_color(PAPER);
-        content.set_text_color(INK);
-        content.set_text_font(Font::Helvetica);
-        content.set_text_size(size);
-        content.wrap_mode(WrapMode::AtBounds, 0);
-        let mut body_buffer = TextBuffer::default();
-        body_buffer.set_text(body);
-        content.set_buffer(body_buffer);
+        let (content, _) = dialog_text(body);
         if let Some(details) = details {
             column.fixed(&content, size * 4 + 12);
             let mut caption = section("硬件与配置信息");
             caption.set_label_size(size);
             column.fixed(&caption, size + 6);
-            let mut info = TextDisplay::default();
+            let (mut info, _) = dialog_text(details);
             info.set_frame(FrameType::DownBox);
             info.set_color(SURFACE);
             info.set_text_color(MUTED);
-            info.set_text_font(Font::Helvetica);
-            info.set_text_size(size);
-            info.wrap_mode(WrapMode::AtBounds, 0);
-            let mut buffer = TextBuffer::default();
-            buffer.set_text(details);
-            info.set_buffer(buffer);
         }
         let mut row = Flex::default().row();
         row.set_pad(12);
@@ -218,7 +216,7 @@ impl DialogView {
         }
         Frame::default();
         let result = Rc::new(Cell::new(None));
-        for (i, text) in buttons.iter().enumerate().filter(|(_, s)| !s.is_empty()) {
+        for (i, text) in buttons.iter().enumerate() {
             // Plain Button deliberately avoids ReturnButton's decorative return-arrow glyph.
             let mut button = Button::default().with_label(text);
             style_button(&mut button, i == 1 || buttons.len() == 1);
@@ -257,16 +255,7 @@ impl DialogView {
         while self.window.shown() {
             app::wait_for(0.05).ok();
             refresh_system_appearance();
-            while let Ok(event) = native.try_recv() {
-                match event {
-                    NativeEvent::Exit => {
-                        self.window.hide();
-                        parent.send(Action::Exit);
-                    }
-                    NativeEvent::Show => self.window.show(),
-                    _ => {}
-                }
-            }
+            handle_native(&mut self.window, native, parent);
         }
         let answer = self.result.get();
         Window::delete(self.window);
@@ -294,17 +283,11 @@ pub(super) fn confirm(
     native: &mpsc::Receiver<NativeEvent>,
     parent: app::Sender<Action>,
     body: &str,
-    cancel: &str,
-    accept: &str,
-    alternate: &str,
+    buttons: &[&str],
 ) -> Option<usize> {
-    DialogView::new("确认操作", body, None, &[cancel, accept, alternate]).run(native, parent)
+    DialogView::new("确认操作", body, None, buttons).run(native, parent)
 }
-pub(super) fn about(
-    details: &str,
-    native: &mpsc::Receiver<NativeEvent>,
-    parent: app::Sender<Action>,
-) {
+fn about_view(details: &str) -> DialogView {
     DialogView::new(
         "关于 ClevoFanControl",
         concat!(
@@ -314,26 +297,20 @@ pub(super) fn about(
         Some(details),
         &["关闭"],
     )
-    .run(native, parent);
+}
+pub(super) fn about(
+    details: &str,
+    native: &mpsc::Receiver<NativeEvent>,
+    parent: app::Sender<Action>,
+) {
+    about_view(details).run(native, parent);
 }
 // Used only by the explicitly requested --smoke UI check; never opens a real hardware connection.
 pub(super) fn capture_preview(details: &str) {
-    let mut view = DialogView::new(
-        "关于 ClevoFanControl",
-        concat!(
-            env!("CARGO_PKG_VERSION"),
-            " · Windows x64\n自定义风扇曲线，通过原厂 ACPI 接口控制。"
-        ),
-        Some(details),
-        &["关闭"],
-    );
+    let mut view = about_view(details);
     view.show();
     app::check();
-    if let Ok(image) = draw::capture_window(&mut view.window) {
-        let mut bytes = format!("P6\n{} {}\n255\n", image.data_w(), image.data_h()).into_bytes();
-        bytes.extend_from_slice(&image.to_rgb_data());
-        let _ = std::fs::write(std::env::temp_dir().join("clevo-fltk-about.ppm"), bytes);
-    }
+    capture(&mut view.window, "clevo-fltk-about.ppm");
     view.window.hide();
     Window::delete(view.window);
 }

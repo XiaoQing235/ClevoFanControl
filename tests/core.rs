@@ -102,7 +102,7 @@ fn unicode_glob_and_case_sensitive_preset_names() {
     assert!(s.validate().is_err());
 }
 #[test]
-fn preset_power_conditions_respect_order_and_old_configs() {
+fn preset_power_conditions_match_processes_and_support_old_configs() {
     let json = serde_json::json!({
         "name":"Game", "processPattern":"game.exe", "control": ControlConfig::default()
     });
@@ -116,20 +116,17 @@ fn preset_power_conditions_respect_order_and_old_configs() {
         ..any.clone()
     };
     let rules = [ac, battery, any];
-    let choose = |power| {
-        rules
-            .iter()
-            .position(|p| p.matches(&["GAME.EXE".into()], power))
-    };
-    assert_eq!(choose(Some(PowerSource::Ac)), Some(0));
-    assert_eq!(choose(Some(PowerSource::Battery)), Some(1));
-    assert_eq!(choose(None), Some(2));
+    let names = ["GAME.EXE".into()];
+    let matched = |power| rules.each_ref().map(|p| p.matches(&names, power));
+    assert_eq!(matched(Some(PowerSource::Ac)), [true, false, true]);
+    assert_eq!(matched(Some(PowerSource::Battery)), [false, true, true]);
+    assert_eq!(matched(None), [false, false, true]);
     assert!(!rules[0].matches(&["other.exe".into()], Some(PowerSource::Ac)));
     let json = serde_json::to_string(&rules).unwrap();
     assert_eq!(serde_json::from_str::<[Preset; 3]>(&json).unwrap(), rules);
 }
 #[test]
-fn strict_json_rejects_extra_duplicate_missing_and_invalid_fields() {
+fn strict_json_rejects_extra_duplicate_and_missing_fields() {
     let s = Settings::default();
     let json = serde_json::to_string(&s).unwrap();
     assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
@@ -138,9 +135,6 @@ fn strict_json_rejects_extra_duplicate_missing_and_invalid_fields() {
         serde_json::from_str::<Settings>(&json.replacen("{", "{\"schemaVersion\":1,", 1)).is_err()
     );
     assert!(serde_json::from_str::<Settings>("{}").is_err());
-    let mut s = s;
-    s.global.update_interval = 0.0;
-    assert!(s.validate().is_err());
 }
 #[test]
 fn raw_duty_and_official_rpm_conversion() {

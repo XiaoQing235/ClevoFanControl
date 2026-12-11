@@ -15,8 +15,10 @@ pub struct Point {
 pub fn default_curve() -> Vec<Point> {
     [45, 50, 55, 60, 65, 70, 75, 80, 85, 90]
         .into_iter()
-        .zip([40; 10])
-        .map(|(temperature, duty)| Point { temperature, duty })
+        .map(|temperature| Point {
+            temperature,
+            duty: 40,
+        })
         .collect()
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -346,11 +348,10 @@ pub fn import_legacy(path: &Path) -> Result<Settings> {
     Ok(s)
 }
 pub fn wildcard(pattern: &str, name: &str) -> bool {
-    let p: Vec<char> = pattern.chars().collect();
     let n: Vec<char> = name.chars().collect();
     let mut row = vec![false; n.len() + 1];
     row[0] = true;
-    for c in p {
+    for c in pattern.chars() {
         let mut next = vec![false; n.len() + 1];
         if c == '*' {
             next[0] = row[0];
