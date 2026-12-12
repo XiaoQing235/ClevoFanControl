@@ -59,35 +59,29 @@ impl History {
             })
     }
     fn scale(&self, ch: usize, metric: usize) -> Option<Scale> {
-        match metric {
-            0 => {
-                let mut low = 65.;
-                let mut high = 80.;
-                for (_, temp) in self.metric_points(ch, metric) {
-                    while low > 0. && temp <= low + 5. {
-                        low -= 5.;
-                    }
-                    while high < 125. && temp >= high - 5. {
-                        high += 5.;
-                    }
-                }
-                Some(Scale { low, high })
+        let step = match metric {
+            0 => 5.,
+            1 => 500.,
+            _ => {
+                return Some(Scale {
+                    low: 0.,
+                    high: 100.,
+                });
             }
-            1 => {
-                let mut values = self.metric_points(ch, metric).map(|(_, v)| v);
-                let first = values.next()?;
-                let (min, max) = values.fold((first, first), |(lo, hi), v| (lo.min(v), hi.max(v)));
-                let pad = ((max - min) * 0.1).max(200.);
-                Some(Scale {
-                    low: (((min - pad) / 100.).floor() * 100.).max(0.),
-                    high: ((max + pad) / 100.).ceil() * 100.,
-                })
-            }
-            _ => Some(Scale {
-                low: 0.,
-                high: 100.,
-            }),
-        }
+        };
+        let mut values = self.metric_points(ch, metric).map(|(_, v)| v);
+        let Some(first) = values.next() else {
+            return (metric == 0).then_some(Scale {
+                low: 65.,
+                high: 80.,
+            });
+        };
+        let (min, max) = values.fold((first, first), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        // Round outward and leave one full step beyond each visible extreme.
+        Some(Scale {
+            low: ((min / step).floor() - 1.) * step,
+            high: ((max / step).ceil() + 1.) * step,
+        })
     }
     fn sample_count(&self, ch: usize) -> usize {
         self.metric_points(ch, 0).count()
@@ -419,21 +413,21 @@ mod tests {
         history.push(sample(Some(7200)));
         history.push(sample(Some(3170)));
         let wide = history.scale(0, 1).unwrap();
-        assert!(wide.low > 0. && wide.low < 3170. && wide.high > 7200.);
+        assert_eq!((wide.low, wide.high), (2500., 8000.));
         history.push(None);
         history.push(sample(Some(3230)));
         let narrow = history.scale(0, 1).unwrap();
-        assert!(narrow.low > wide.low && narrow.high < wide.high);
-        assert!(narrow.low <= 3170. && narrow.high >= 3230.);
+        assert_eq!((narrow.low, narrow.high), (2500., 4000.));
         assert_eq!(narrow.y(narrow.high, 25, 100), 25);
         assert_eq!(narrow.y(narrow.low, 25, 100), 125);
-        assert_eq!(history.scale(1, 1).unwrap().low, 0.);
-        assert_eq!(history.scale(1, 0).unwrap().high, 125.);
+        let stopped = history.scale(1, 1).unwrap();
+        assert_eq!((stopped.low, stopped.high), (-500., 500.));
+        assert_eq!(history.scale(1, 0).unwrap().high, 130.);
         assert_eq!(history.scale(0, 2), history.scale(1, 2));
     }
 
     #[test]
-    fn temperature_expands_in_five_degree_steps_for_all_visible_samples() {
+    fn temperature_tracks_both_extremes_as_samples_enter_and_leave() {
         let mut history = History::new(3);
         let duty = Some(Scale {
             low: 0.,
@@ -450,13 +444,19 @@ mod tests {
         for (temperature, low, high) in [
             (71, 65., 80.),
             (74, 65., 80.),
-            (70, 60., 80.),
-            (75, 60., 85.),
-            (56, 50., 85.),
+            (70, 65., 80.),
+            (75, 65., 80.),
+            (56, 50., 80.),
             (86, 50., 95.),
-            (72, 50., 95.),
-            (72, 65., 95.),
+            (55, 50., 95.),
+            (55, 50., 95.),
+            (55, 50., 60.),
+            (72, 50., 80.),
+            (72, 50., 80.),
             (72, 65., 80.),
+            (90, 65., 95.),
+            (90, 65., 95.),
+            (90, 85., 95.),
         ] {
             history.push(Some(Sample {
                 at: Instant::now(),
