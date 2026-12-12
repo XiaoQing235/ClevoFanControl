@@ -1,5 +1,6 @@
 // Hallmark · bounded native dialogs; shared Cobalt tokens and system font.
 use super::*;
+mod about;
 use fltk::text::{TextBuffer, TextDisplay, WrapMode};
 
 fn dialog_text(text: &str) -> (TextDisplay, TextBuffer) {
@@ -294,29 +295,22 @@ pub(super) fn confirm(
 ) -> Option<usize> {
     DialogView::new("确认操作", body, None, buttons).run(native, parent)
 }
-fn about_view(details: &str) -> DialogView {
-    DialogView::new(
-        "关于 ClevoFanControl",
-        concat!(
-            env!("CARGO_PKG_VERSION"),
-            " · Windows x64 · Rust / FLTK · ",
-            env!("CARGO_PKG_LICENSE"),
-            "\n自定义风扇曲线，通过原厂 ACPI 接口控制。"
-        ),
-        Some(details),
-        &["关闭"],
-    )
-}
 pub(super) fn about(
-    details: &str,
+    snapshot: Option<&Snapshot>,
+    settings: &Settings,
+    path: &std::path::Path,
     native: &mpsc::Receiver<NativeEvent>,
     parent: app::Sender<Action>,
 ) {
-    about_view(details).run(native, parent);
+    about::view(snapshot, settings, path).run(native, parent);
 }
 // Used only by the explicitly requested --smoke UI check; never opens a real hardware connection.
-pub(super) fn capture_preview(details: &str) {
-    let mut view = about_view(details);
+pub(super) fn capture_preview(
+    snapshot: Option<&Snapshot>,
+    settings: &Settings,
+    path: &std::path::Path,
+) {
+    let mut view = about::view(snapshot, settings, path);
     view.show();
     app::check();
     capture(&mut view.window, "clevo-fltk-about.ppm");
@@ -356,6 +350,17 @@ pub(super) fn verify_dialog_contract() {
     let mut dialog = DialogView::new("操作未完成", "测试消息", None, &["关闭"]);
     dialog.window.do_callback();
     assert_eq!(dialog.result.get(), None);
+    Window::delete(dialog.window);
+    let dialog = about::view(
+        None,
+        &Settings::default(),
+        std::path::Path::new("config.json"),
+    );
+    let group = dialog.window.as_group().unwrap();
+    assert!(find_button(&group, "复制全部信息").is_some());
+    let close = find_button(&group, "关闭").unwrap();
+    assert!(close.y() + close.h() <= dialog.window.h());
+    assert!(close.x() + close.w() <= dialog.window.w());
     Window::delete(dialog.window);
     UI_TEXT_SIZE.set(13);
 }

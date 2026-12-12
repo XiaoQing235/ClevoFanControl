@@ -1267,50 +1267,6 @@ fn channel_summary(s: &Snapshot, ch: usize) -> String {
     }
 }
 
-fn about_details(
-    snapshot: Option<&Snapshot>,
-    settings: &Settings,
-    path: &std::path::Path,
-) -> String {
-    let mut text = String::new();
-    if let Some(s) = snapshot {
-        let profile = s.active.as_deref().unwrap_or("Global");
-        let control = match &s.active {
-            Some(name) => settings
-                .presets
-                .iter()
-                .find(|p| p.name == *name)
-                .map(|p| &p.control),
-            None => Some(&settings.global),
-        };
-        text.push_str(&format!("运行配置    {profile}    ·    {}\n", s.mode));
-        if let Some(c) = control {
-            text.push_str(&format!(
-                "采样间隔    {:.0} ms    ·    历史容量 {} 点    ·    预设 {} 个\n",
-                c.update_interval * 1000.,
-                settings.history_points,
-                settings.presets.len()
-            ));
-        }
-        text.push_str(&format!(
-            "\n风扇快照\n{}\n{}\n",
-            channel_summary(s, 0),
-            channel_summary(s, 1)
-        ));
-        if let Some(error) = &s.error {
-            text.push_str(&format!("当前异常    {error}\n"));
-        }
-    }
-    let hardware = snapshot
-        .map(|s| s.description.as_str())
-        .unwrap_or("尚未收到硬件状态");
-    text.push_str(&format!(
-        "\n硬件连接\n{hardware}\n\n配置文件\n{}",
-        path.display()
-    ));
-    text
-}
-
 fn capture(window: &mut Window, filename: &str) {
     if let Ok(image) = draw::capture_window(window) {
         let mut bytes = format!("P6\n{} {}\n255\n", image.data_w(), image.data_h()).into_bytes();
@@ -1975,11 +1931,7 @@ pub fn run(
             app::check();
             capture(&mut settings_window, "clevo-settings-smoke.ppm");
             settings_window.hide();
-            dialogs::capture_preview(&about_details(
-                last_snapshot.borrow().as_ref(),
-                &settings,
-                &path,
-            ));
+            dialogs::capture_preview(last_snapshot.borrow().as_ref(), &settings, &path);
             exiting = true;
             let _ = worker.tx.send(Command::Exit);
         }
@@ -2350,8 +2302,7 @@ pub fn run(
                     notice.set_label("正在重新连接…");
                 }
                 Action::About => {
-                    let details = about_details(last_snapshot.borrow().as_ref(), &settings, &path);
-                    dialogs::about(&details, &nrx, tx);
+                    dialogs::about(last_snapshot.borrow().as_ref(), &settings, &path, &nrx, tx);
                 }
                 Action::Close if fields.close.value() && tray.is_some() => win.hide(),
                 Action::Close | Action::Exit => {
