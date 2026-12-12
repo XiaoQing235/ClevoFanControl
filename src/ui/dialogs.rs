@@ -173,7 +173,7 @@ impl DialogView {
         let (_, _, screen_w, screen_h) = app::screen_work_area(0);
         let width = (if details.is_some() { 860 } else { 580 }).min(screen_w - 48);
         let height = (if details.is_some() {
-            440 + size * 4
+            520 + size * 4
         } else {
             240 + size * 3
         })
@@ -190,9 +190,11 @@ impl DialogView {
         heading.set_label_font(Font::HelveticaBold);
         heading.set_label_size(size + 5);
         column.fixed(&heading, size + 16);
-        let (content, _) = dialog_text(body);
         if let Some(details) = details {
-            column.fixed(&content, size * 3 + 14);
+            let mut intro = label(body);
+            intro.set_label_size(size);
+            intro.set_align(Align::Left | Align::Inside | Align::Wrap);
+            column.fixed(&intro, size * 4 + 8);
             let mut caption = section("运行与连接信息");
             caption.set_label_size(size);
             column.fixed(&caption, size + 6);
@@ -202,6 +204,8 @@ impl DialogView {
             info.set_frame(FrameType::DownBox);
             info.set_color(SURFACE);
             info.set_text_color(MUTED);
+        } else {
+            dialog_text(body);
         }
         let mut row = Flex::default().row();
         row.set_pad(12);
@@ -210,7 +214,7 @@ impl DialogView {
             style_button(&mut copy, false);
             copy.set_label_size(size);
             row.fixed(&copy, (size * 6).max(112));
-            let text = details.to_string();
+            let text = format!("{title}\n{body}\n\n{details}");
             copy.set_callback(move |b| {
                 app::copy(&text);
                 b.set_label("已复制");
@@ -295,7 +299,9 @@ fn about_view(details: &str) -> DialogView {
         "关于 ClevoFanControl",
         concat!(
             env!("CARGO_PKG_VERSION"),
-            " · Windows x64\n自定义风扇曲线，通过原厂 ACPI 接口控制。"
+            " · Windows x64 · Rust / FLTK · ",
+            env!("CARGO_PKG_LICENSE"),
+            "\n自定义风扇曲线，通过原厂 ACPI 接口控制。"
         ),
         Some(details),
         &["关闭"],

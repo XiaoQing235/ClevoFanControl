@@ -6,7 +6,7 @@ use clevo_fan_control::{
     config::{self, ControlConfig, Point, PowerSource, Preset, Settings, Theme},
     control::linear,
     platform::{self, NativeEvent, Tray},
-    worker::{Command, Event as WorkerEvent, Worker},
+    worker::{Command, Event as WorkerEvent, Snapshot, Worker},
 };
 use fltk::{
     app,
@@ -1182,6 +1182,66 @@ fn sampling_summary(points: usize, interval_ms: i32) -> String {
     format!("预计跨度 {seconds:.1} 秒  ·  采样间隔随预设保存，历史点数全局共用")
 }
 
+fn channel_summary(s: &Snapshot, ch: usize) -> String {
+    let name = if ch == 0 { "CPU" } else { "GPU" };
+    if let Some(c) = s.sample.as_ref().and_then(|x| x.channels.get(ch)) {
+        format!(
+            "{name}  {}°C   实际 {}%   {} RPM 目标 {}% · 节点 {}",
+            c.temperature,
+            c.duty,
+            c.rpm.map_or("--".into(), |r| r.to_string()),
+            s.targets.get(ch).map_or("--".into(), ToString::to_string),
+            s.levels.get(ch).map_or("--".into(), ToString::to_string)
+        )
+    } else {
+        format!("{name}   -- °C    -- %    -- RPM")
+    }
+}
+
+fn about_details(
+    snapshot: Option<&Snapshot>,
+    settings: &Settings,
+    path: &std::path::Path,
+) -> String {
+    let mut text = String::new();
+    if let Some(s) = snapshot {
+        let profile = s.active.as_deref().unwrap_or("Global");
+        let control = match &s.active {
+            Some(name) => settings
+                .presets
+                .iter()
+                .find(|p| p.name == *name)
+                .map(|p| &p.control),
+            None => Some(&settings.global),
+        };
+        text.push_str(&format!("运行配置    {profile}    ·    {}\n", s.mode));
+        if let Some(c) = control {
+            text.push_str(&format!(
+                "采样间隔    {:.0} ms    ·    历史容量 {} 点    ·    预设 {} 个\n",
+                c.update_interval * 1000.,
+                settings.history_points,
+                settings.presets.len()
+            ));
+        }
+        text.push_str(&format!(
+            "\n风扇快照\n{}\n{}\n",
+            channel_summary(s, 0),
+            channel_summary(s, 1)
+        ));
+        if let Some(error) = &s.error {
+            text.push_str(&format!("当前异常    {error}\n"));
+        }
+    }
+    let hardware = snapshot
+        .map(|s| s.description.as_str())
+        .unwrap_or("尚未收到硬件状态");
+    text.push_str(&format!(
+        "\n硬件连接\n{hardware}\n\n配置文件\n{}",
+        path.display()
+    ));
+    text
+}
+
 fn capture(window: &mut Window, filename: &str) {
     if let Ok(image) = draw::capture_window(window) {
         let mut bytes = format!("P6\n{} {}\n255\n", image.data_w(), image.data_h()).into_bytes();
@@ -1734,7 +1794,7 @@ pub fn run(
     let mut exiting = false;
     let mut exit_after_save = false;
     let mut stopped = false;
-    let mut description = None;
+    let mut last_snapshot = None;
     let mut force_request_id = 0;
     let mut startup_hide_pending = settings.start_to_tray && !smoke && load_error.is_none();
     let began = Instant::now();
@@ -1834,26 +1894,11 @@ pub fn run(
                         }
                     }
                     if let Some(t) = &tray {
-                        let display = |ch: usize| {
-                            let name = if ch == 0 { "CPU" } else { "GPU" };
-                            if let Some(c) = s.sample.as_ref().and_then(|x| x.channels.get(ch)) {
-                                format!(
-                                    "{name}  {}°C   实际 {}%   {} RPM 目标 {}% · 节点 {}",
-                                    c.temperature,
-                                    c.duty,
-                                    c.rpm.map_or("--".into(), |r| r.to_string()),
-                                    s.targets.get(ch).map_or("--".into(), ToString::to_string),
-                                    s.levels.get(ch).map_or("--".into(), ToString::to_string)
-                                )
-                            } else {
-                                format!("{name}   -- °C    -- %    -- RPM")
-                            }
-                        };
                         t.update(format!(
                             "ClevoFanControl · {}\n{}\n{}",
                             s.mode,
-                            display(0),
-                            display(1)
+                            channel_summary(&s, 0),
+                            channel_summary(&s, 1)
                         ));
                     }
                     {
@@ -1877,7 +1922,7 @@ pub fn run(
                             win.hide();
                         }
                     }
-                    description = Some(s.description);
+                    last_snapshot = Some(s);
                 }
                 WorkerEvent::ConnectionFailed(error) => {
                     if !exiting && dialogs::connection_failed(&error, &nrx, tx) {
@@ -1934,10 +1979,7 @@ pub fn run(
             app::check();
             capture(&mut settings_window, "clevo-settings-smoke.ppm");
             settings_window.hide();
-            dialogs::capture_preview(&format!(
-                "演示模式（未连接硬件）\n\n长路径换行检查\nC:\\Program Files\\WindowsApps\\CLEVOCO.FnhotkeysandOSD_7.88.1.0_x64__6h6z29zh29qx0\\FnKey\\InsydeDCHU.dll\n\n配置文件\n{}",
-                path.display()
-            ));
+            dialogs::capture_preview(&about_details(last_snapshot.as_ref(), &settings, &path));
             exiting = true;
             let _ = worker.tx.send(Command::Exit);
         }
@@ -2301,14 +2343,7 @@ pub fn run(
                     notice.set_label("正在重新连接…");
                 }
                 Action::About => {
-                    let details = format!(
-                        "ClevoFanControl {} · Windows x64\n{}    {}\n\n硬件连接\n{}\n\n配置文件\n{}",
-                        env!("CARGO_PKG_VERSION"),
-                        running.label(),
-                        mode.label(),
-                        description.as_deref().unwrap_or("硬件未连接"),
-                        path.display()
-                    );
+                    let details = about_details(last_snapshot.as_ref(), &settings, &path);
                     dialogs::about(&details, &nrx, tx);
                 }
                 Action::Close if fields.close.value() && tray.is_some() => win.hide(),
