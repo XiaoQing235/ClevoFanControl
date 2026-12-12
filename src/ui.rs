@@ -1248,7 +1248,7 @@ impl Fields {
 }
 fn sampling_summary(points: usize, interval_ms: i32) -> String {
     let seconds = (points - 1) as f64 * interval_ms as f64 / 1000.0;
-    format!("预计跨度 {seconds:.1} 秒  ·  采样间隔随预设保存，历史点数全局共用")
+    format!("预计跨度 {seconds:.1} 秒")
 }
 
 fn channel_summary(s: &Snapshot, ch: usize) -> String {
@@ -1439,23 +1439,23 @@ pub fn run(
     smoothing.fixed(&soft, 96);
     smoothing.end();
     sidebar.fixed(&smoothing, 30);
-    let temperature_input = |caption: &str, max: f64, value: i32| {
-        let mut row = Flex::default().row();
-        row.set_pad(6);
-        label(caption);
-        let spin = spin(0., max, value as f64, Action::Edit, tx);
-        row.fixed(&spin, 70);
-        let mut unit = label("°C");
-        unit.set_label_color(MUTED);
-        row.fixed(&unit, 20);
-        row.end();
-        (row, spin)
-    };
-    let (row, transition) = temperature_input("温度滞回", 10., settings.global.transition_temp);
+    let mut row = Flex::default().row();
+    row.set_pad(6);
+    label("温度滞回");
+    let transition = spin(
+        0.,
+        10.,
+        settings.global.transition_temp as f64,
+        Action::Edit,
+        tx,
+    );
+    row.fixed(&transition, 70);
+    let mut unit = label("°C");
+    unit.set_label_color(MUTED);
+    row.fixed(&unit, 20);
+    row.end();
     sidebar.fixed(&row, 32);
     Frame::default();
-    let (row, threshold) = temperature_input("冷却至低于", 100., settings.global.force_temp);
-    sidebar.fixed(&row, 32);
     sidebar.end();
     body.fixed(&sidebar, 260);
     divider(&mut body);
@@ -1546,7 +1546,7 @@ pub fn run(
     actions.set_margin(12);
     actions.set_pad(12);
     let force_active = Rc::new(Cell::new(false));
-    let mut force = Button::default().with_label("强制冷却 95%");
+    let mut force = Button::default().with_label("强制冷却");
     style_force_button(&mut force, force_active.clone());
     force.set_tooltip("一次性冷却，达到阈值后返回原运行策略");
     let requested = force_active.clone();
@@ -1608,11 +1608,11 @@ pub fn run(
     }
     summary.end();
     settings_root.fixed(&summary, 50);
-    let heading = section("采样与历史");
+    let heading = section("采样与冷却");
     settings_root.fixed(&heading, 28);
     let mut row = Flex::default().row();
     row.set_pad(16);
-    label("历史点数");
+    label("历史点数（全局）");
     let history_points = spin(
         10.,
         300.,
@@ -1629,13 +1629,27 @@ pub fn run(
         Action::Edit,
         tx,
     );
-    interval.set_tooltip("200–10000 ms/次，保存并应用后生效");
+    interval.set_tooltip("200–10000 ms/次，随预设保存");
     row.fixed(&interval, 132);
     row.end();
     settings_root.fixed(&row, 38);
+    let mut row = Flex::default().row();
+    row.set_pad(16);
     let mut sampling_note = label("");
     sampling_note.set_label_color(MUTED);
-    settings_root.fixed(&sampling_note, 28);
+    row.fixed(&sampling_note, 352);
+    label("冷却至低于（°C）");
+    let mut threshold = spin(
+        0.,
+        100.,
+        settings.global.force_temp as f64,
+        Action::Edit,
+        tx,
+    );
+    threshold.set_tooltip("所有通道温度低于此值时结束强制冷却，随预设保存");
+    row.fixed(&threshold, 132);
+    row.end();
+    settings_root.fixed(&row, 38);
     let heading = section("窗口与外观");
     settings_root.fixed(&heading, 28);
     let mut row = Flex::default().row();
@@ -1912,7 +1926,7 @@ pub fn run(
                 WorkerEvent::CoolingDone(request_id) => {
                     if request_id == force_request_id {
                         force_active.set(false);
-                        force.set_label("强制冷却 95%");
+                        force.set_label("强制冷却");
                         force.redraw();
                         notice.set_label("强制冷却完成，已返回原运行策略。");
                     }
@@ -2114,7 +2128,7 @@ pub fn run(
                     force.set_label(if enabled {
                         "取消强制冷却"
                     } else {
-                        "强制冷却 95%"
+                        "强制冷却"
                     });
                     force.redraw();
                     let _ = worker.tx.send(Command::Force {
