@@ -1461,6 +1461,9 @@ pub fn run(
     divider(&mut body);
 
     let mut workspace = Flex::default().column();
+    // Clear the previous positions of the node controls and splitter when resizing.
+    workspace.set_frame(FrameType::FlatBox);
+    workspace.set_color(PAPER);
     workspace.set_margin(20);
     workspace.set_pad(12);
     let mut heading = Flex::default().row();
