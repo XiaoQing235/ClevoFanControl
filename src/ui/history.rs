@@ -59,20 +59,35 @@ impl History {
             })
     }
     fn scale(&self, ch: usize, metric: usize) -> Option<Scale> {
-        let mut values = self.metric_points(ch, metric).map(|(_, v)| v);
-        let first = values.next()?;
-        let (min, max) = values.fold((first, first), |(lo, hi), v| (lo.min(v), hi.max(v)));
-        // Leave room on both sides. Offset narrow ranges so steady traces don't all coincide.
-        let (step, below, above, ceiling) = match metric {
-            0 => (2., 6., 2., 125.),
-            1 => (100., 200., 200., f64::INFINITY),
-            _ => (5., 5., 15., 100.),
-        };
-        let pad = (max - min) * 0.1;
-        Some(Scale {
-            low: (((min - pad.max(below)) / step).floor() * step).max(0.),
-            high: (((max + pad.max(above)) / step).ceil() * step).min(ceiling),
-        })
+        match metric {
+            0 => {
+                let mut low = 65.;
+                let mut high = 80.;
+                for (_, temp) in self.metric_points(ch, metric) {
+                    while low > 0. && temp <= low + 5. {
+                        low -= 5.;
+                    }
+                    while high < 125. && temp >= high - 5. {
+                        high += 5.;
+                    }
+                }
+                Some(Scale { low, high })
+            }
+            1 => {
+                let mut values = self.metric_points(ch, metric).map(|(_, v)| v);
+                let first = values.next()?;
+                let (min, max) = values.fold((first, first), |(lo, hi), v| (lo.min(v), hi.max(v)));
+                let pad = ((max - min) * 0.1).max(200.);
+                Some(Scale {
+                    low: (((min - pad) / 100.).floor() * 100.).max(0.),
+                    high: ((max + pad) / 100.).ceil() * 100.,
+                })
+            }
+            _ => Some(Scale {
+                low: 0.,
+                high: 100.,
+            }),
+        }
     }
     fn sample_count(&self, ch: usize) -> usize {
         self.metric_points(ch, 0).count()
@@ -413,11 +428,46 @@ mod tests {
         assert_eq!(narrow.y(narrow.high, 25, 100), 25);
         assert_eq!(narrow.y(narrow.low, 25, 100), 125);
         assert_eq!(history.scale(1, 1).unwrap().low, 0.);
-        for (metric, limit) in [(0, 125.), (2, 100.)] {
-            let normal = history.scale(0, metric).unwrap();
-            let capped = history.scale(1, metric).unwrap();
-            assert!(normal.low > 0. && normal.low < normal.high && normal.high < limit);
-            assert!(capped.low < capped.high && capped.high == limit);
+        assert_eq!(history.scale(1, 0).unwrap().high, 125.);
+        assert_eq!(history.scale(0, 2), history.scale(1, 2));
+    }
+
+    #[test]
+    fn temperature_expands_in_five_degree_steps_for_all_visible_samples() {
+        let mut history = History::new(3);
+        let duty = Some(Scale {
+            low: 0.,
+            high: 100.,
+        });
+        assert_eq!(history.scale(0, 2), duty);
+        assert_eq!(
+            history.scale(0, 0),
+            Some(Scale {
+                low: 65.,
+                high: 80.
+            })
+        );
+        for (temperature, low, high) in [
+            (71, 65., 80.),
+            (74, 65., 80.),
+            (70, 60., 80.),
+            (75, 60., 85.),
+            (56, 50., 85.),
+            (86, 50., 95.),
+            (72, 50., 95.),
+            (72, 65., 95.),
+            (72, 65., 80.),
+        ] {
+            history.push(Some(Sample {
+                at: Instant::now(),
+                channels: vec![Reading {
+                    temperature,
+                    duty: 40,
+                    rpm: None,
+                }],
+            }));
+            assert_eq!(history.scale(0, 0), Some(Scale { low, high }));
+            assert_eq!(history.scale(0, 2), duty);
         }
     }
     #[test]
