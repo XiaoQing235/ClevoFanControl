@@ -242,6 +242,8 @@ fn control_frame(x: i32, y: i32, w: i32, h: i32, color: Color) {
     draw_panel_box(x, y, w, h, color, BORDER);
 }
 fn install_control_style() {
+    // FLTK uses the input box insets for both text drawing and caret hit testing.
+    app::set_frame_type_cb(FrameType::FreeBoxType, draw::draw_rect_fill, 7, 1, 9, 2);
     for frame in [
         FrameType::UpBox,
         FrameType::DownBox,
@@ -612,7 +614,11 @@ fn style_spinner(s: &mut Spinner) {
     if let Some(group) = s.as_group() {
         for i in 0..group.children() {
             if let Some(mut widget) = group.child(i) {
-                widget.set_frame(FrameType::FlatBox);
+                widget.set_frame(if i == 0 {
+                    FrameType::FreeBoxType
+                } else {
+                    FrameType::FlatBox
+                });
                 widget.set_color(if i == 0 { PAPER } else { BTN_SURFACE });
             }
         }
@@ -1340,7 +1346,7 @@ pub fn run(
         channel.fixed(&heading, 22);
         canvases.push(canvas(ch, editor.clone()));
         let mut node_bar = Flex::default().row();
-        node_bar.set_pad(5);
+        node_bar.set_pad(4);
         let mut node_lbl = label("节点");
         node_lbl.set_label_color(MUTED);
         node_bar.fixed(&node_lbl, 34);
