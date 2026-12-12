@@ -1,6 +1,7 @@
 mod dialogs;
 mod history;
 mod placement;
+mod titlebar;
 // Hallmark: charcoal channel panels with continuous telemetry and fixed action bars.
 use clevo_fan_control::{
     config::{self, ControlConfig, Point, PowerSource, Preset, Settings, Theme},
@@ -172,6 +173,8 @@ enum Action {
     Theme,
     Family,
     Exit,
+    Minimize,
+    Maximize,
     Close,
     Retry,
     About,
@@ -1311,6 +1314,13 @@ pub fn run(
     let mut root = Flex::default_fill().column();
     root.set_pad(0);
 
+    let mode_dot = Rc::new(Cell::new(MUTED));
+    let init_mode = if demo {
+        "模拟 · 正在启动…"
+    } else {
+        "正在连接硬件…"
+    };
+    let (mut mode, mut running) = titlebar::build(&mut root, init_mode, mode_dot.clone(), tx);
     let mut header = Flex::default().row();
     header.set_margin(9);
     header.set_pad(8);
@@ -1319,16 +1329,6 @@ pub fn run(
     let init_size = (settings.font_size * 4 / 3).min(16);
     let tag_width =
         |text: &str, extra: i32, size: i32| (estimate_text_width(text, size) + extra).min(174);
-    let mut running = status_tag("运行：—", None, INK);
-    header.fixed(&running, tag_width("运行：—", 22, init_size));
-    let mode_dot = Rc::new(Cell::new(MUTED));
-    let init_mode = if demo {
-        "模拟 · 正在启动…"
-    } else {
-        "正在连接硬件…"
-    };
-    let mut mode = status_tag(init_mode, Some(mode_dot.clone()), INK);
-    header.fixed(&mode, tag_width(init_mode, 34, init_size));
     let edit_caption = section("编辑：");
     header.fixed(&edit_caption, estimate_text_width("编辑：", init_size) + 6);
     let mut choice = Choice::default();
@@ -1343,16 +1343,6 @@ pub fn run(
         tx,
     );
     header.fixed(&auto, tag_width("自动匹配预设", 34, init_size));
-    let settings_button = button("设置", Action::Settings, tx);
-    header.fixed(
-        &settings_button,
-        (estimate_text_width("设置", init_size) + 34).max(60),
-    );
-    let about = button("关于", Action::About, tx);
-    header.fixed(
-        &about,
-        (estimate_text_width("关于", init_size) + 34).max(60),
-    );
     header.end();
     root.fixed(&header, 46);
 
@@ -1773,11 +1763,10 @@ pub fn run(
         window_placement.height,
     )));
     win.force_position(true);
-    win.show();
+    titlebar::show(&mut win);
     if window_placement.maximized {
         win.maximize();
     }
-    platform::set_window_dark(win.raw_handle() as _, DARK.get().unwrap_or(false));
     let (ntx, nrx) = mpsc::channel();
     let tray = match Tray::start(ntx, worker.tx.clone(), worker.tray_presets.clone()) {
         Ok(t) => Some(t),
@@ -1822,7 +1811,7 @@ pub fn run(
         while let Ok(e) = nrx.try_recv() {
             match e {
                 NativeEvent::Show => {
-                    win.show();
+                    titlebar::show(&mut win);
                     let _ = win.take_focus();
                 }
                 NativeEvent::Hide => {
@@ -1844,14 +1833,10 @@ pub fn run(
                     }
                 }
                 WorkerEvent::Snapshot(s) => {
-                    let text_size = UI_TEXT_SIZE.get().min(16);
-                    let mut header_changed = false;
                     let running_name = format!("运行：{}", s.active.as_deref().unwrap_or("Global"));
                     if running.label() != running_name {
                         running.set_label(&running_name);
                         running.set_tooltip(&running_name);
-                        header.fixed(&running, tag_width(&running_name, 22, text_size));
-                        header_changed = true;
                     }
                     let dot_color = if s.error.is_some() || s.force {
                         history::TEMP
@@ -1868,12 +1853,7 @@ pub fn run(
                     if mode.label() != mode_label {
                         mode.set_label(&mode_label);
                         mode.set_tooltip(&mode_label);
-                        header.fixed(&mode, tag_width(&mode_label, 34, text_size));
-                        header_changed = true;
-                    }
-                    if header_changed {
-                        header.layout();
-                        header.redraw();
+                        mode.redraw();
                     }
                     if let Some(e) = &s.error {
                         notice.set_label(e)
@@ -1926,7 +1906,7 @@ pub fn run(
                 }
                 WorkerEvent::ConnectionFailed(error) => {
                     if !exiting && dialogs::connection_failed(&error, &nrx, tx) {
-                        win.show();
+                        titlebar::show(&mut win);
                         tx.send(Action::Compatibility);
                     }
                 }
@@ -1988,6 +1968,9 @@ pub fn run(
                 continue;
             }
             match action {
+                Action::Minimize => win.iconize(),
+                Action::Maximize if win.maximize_active() => win.un_maximize(),
+                Action::Maximize => win.maximize(),
                 Action::HistoryHeight(height) => requested_history_height = height,
                 Action::Settings => {
                     settings_window.set_label(&format!(
@@ -2042,19 +2025,9 @@ pub fn run(
                     apply_font(&mut settings_root.as_group().unwrap(), text_size);
                     size_inputs(text_size, &mut fields, &mut choice, &mut more, &mut numbers);
                     let text_size = text_size.min(16);
-                    header.fixed(&running, tag_width(&running.label(), 22, text_size));
-                    header.fixed(&mode, tag_width(&mode.label(), 34, text_size));
                     header.fixed(&edit_caption, estimate_text_width("编辑：", text_size) + 6);
                     header.fixed(&manager, tag_width("管理预设", 28, text_size));
                     header.fixed(&fields.auto, tag_width("自动匹配预设", 34, text_size));
-                    header.fixed(
-                        &settings_button,
-                        (estimate_text_width("设置", text_size) + 34).max(60),
-                    );
-                    header.fixed(
-                        &about,
-                        (estimate_text_width("关于", text_size) + 34).max(60),
-                    );
                     header.layout();
                     if size > 12 {
                         let layout = placement::Placement::for_startup(None, size);
