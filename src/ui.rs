@@ -482,6 +482,13 @@ fn style_menu_button(menu: &mut MenuButton) {
         draw::pop_clip();
     });
 }
+fn duty_label(actual: i32, target: Option<i32>) -> String {
+    match target {
+        Some(target) if actual != target => format!("{actual} -> {target}"),
+        _ => actual.to_string(),
+    }
+}
+
 fn metric(caption: &str, unit: &'static str, color: Color, divider: bool) -> Frame {
     let mut frame = Frame::default().with_label("—");
     // Suppress FLTK's default label pass and draw caption, value, and unit once.
@@ -499,37 +506,39 @@ fn metric(caption: &str, unit: &'static str, color: Color, divider: bool) -> Fra
         let size = UI_TEXT_SIZE.get().clamp(11, 16);
         let cap_size = size - 1;
         draw::set_font(Font::Helvetica, cap_size);
+        let unit_width = draw::measure(unit, false).0;
         draw::set_draw_color(MUTED);
         draw::draw_text2(
             &caption,
-            w.x() + 12,
+            w.x(),
             w.y() + 8,
-            (w.w() - 20).max(1),
+            w.w(),
             cap_size + 4,
-            Align::Left | Align::Inside | Align::Clip,
+            Align::Center | Align::Inside | Align::Clip,
         );
         let value = w.label();
         let val_y = w.y() + 12 + cap_size;
         draw::set_font(Font::HelveticaBold, size + 7);
         let value_width = draw::measure(&value, false).0;
+        let value_x = w.x() + (w.w() - value_width - 4 - unit_width) / 2;
         draw::set_draw_color(color);
         draw::draw_text2(
             &value,
-            w.x() + 12,
+            value_x,
             val_y,
-            (w.w() - 20).max(1),
+            value_width,
             size + 12,
-            Align::Left | Align::Inside | Align::Clip,
+            Align::Left | Align::Inside,
         );
         draw::set_font(Font::Helvetica, cap_size);
         draw::set_draw_color(MUTED);
         draw::draw_text2(
             unit,
-            w.x() + 16 + value_width,
+            value_x + value_width + 4,
             val_y + 4,
-            (w.w() - 24 - value_width).max(1),
+            unit_width,
             size + 10,
-            Align::Left | Align::Inside | Align::Clip,
+            Align::Left | Align::Inside,
         );
         draw::pop_clip();
     });
@@ -1259,14 +1268,12 @@ pub fn run(
         telemetry.set_color(PAPER);
         telemetry.set_margin(1);
         telemetry.set_pad(0);
-        let metrics = [
+        let mut metrics = [
             metric("温度", "°C", history::TEMP, false),
-            metric("实际占空比", "%", history::DUTY, true),
+            metric("实际/目标占空比", "%", history::DUTY, true),
             metric("实际转速", "RPM", history::RPM, true),
-            metric("目标占空比", "%", DRAFT, true),
         ];
-        let mut target = metrics[3].clone();
-        target.set_tooltip("由当前运行配置计算（曲线编辑区显示草稿）");
+        metrics[1].set_tooltip("目标占空比由当前运行配置计算（曲线编辑区显示草稿）");
         readings.push(metrics);
         telemetry.end();
         channel.fixed(&telemetry, 60);
@@ -1726,9 +1733,8 @@ pub fn run(
                         let reading = s.sample.as_ref().and_then(|sample| sample.channels.get(ch));
                         let values = [
                             reading.map(|r| r.temperature.to_string()),
-                            reading.map(|r| r.duty.to_string()),
+                            reading.map(|r| duty_label(r.duty, s.targets.get(ch).copied())),
                             reading.and_then(|r| r.rpm.map(|v| v.to_string())),
-                            reading.and_then(|_| s.targets.get(ch).map(ToString::to_string)),
                         ];
                         for (metric, value) in metrics.iter_mut().zip(values) {
                             let value = value.as_deref().unwrap_or("—");
@@ -2568,6 +2574,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn duty_label_shows_actual_before_a_different_target() {
+        assert_eq!(duty_label(40, Some(40)), "40");
+        assert_eq!(duty_label(40, Some(100)), "40 -> 100");
+        assert_eq!(duty_label(80, Some(35)), "80 -> 35");
+        assert_eq!(duty_label(40, None), "40");
     }
 
     #[test]

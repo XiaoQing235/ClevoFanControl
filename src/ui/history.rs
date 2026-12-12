@@ -164,12 +164,10 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
             (RPM, format!("转速 0–{rpm_max} RPM")),
             (DUTY, "实际占空比 0–100 %".to_string()),
         ];
-        let mut legend_x = left;
-        for (color, text) in legend_items {
+        for (index, (color, text)) in legend_items.into_iter().enumerate() {
             let text_w = draw::measure(&text, false).0;
-            if legend_x + 17 + text_w > w.x() + w.w() - 6 {
-                break;
-            }
+            let item_width = 15 + text_w;
+            let legend_x = left + (legend_width - item_width) * index as i32 / 2;
             draw::set_draw_color(color);
             draw::draw_rect_fill(legend_x, w.y() + 14, 10, 2, color);
             draw::draw_text2(
@@ -180,7 +178,6 @@ pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
                 22,
                 Align::Left | Align::Inside,
             );
-            legend_x += 15 + text_w + 16;
         }
         draw::set_draw_color(Color::color_average(GRID, PAPER, 0.70));
         for i in 0..=4 {
