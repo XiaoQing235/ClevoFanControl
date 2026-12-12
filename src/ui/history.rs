@@ -115,13 +115,14 @@ fn hover_card(w: &Frame, x: i32, y: i32, rows: &[(Color, String)]) {
     }
     draw::pop_clip();
 }
-pub(super) fn chart(ch: usize, history: Rc<RefCell<History>>) -> Frame {
+pub(super) fn chart(channel: Rc<Cell<usize>>, history: Rc<RefCell<History>>) -> Frame {
     let mut frame = Frame::default();
     let hover = Rc::new(Cell::new(None::<(i32, i32)>));
     let draw_hover = hover.clone();
     frame.draw(move |w| {
+        let ch = channel.get();
         draw::push_clip(w.x(), w.y(), w.w(), w.h());
-        control_frame(w.x(), w.y(), w.w(), w.h(), PAPER);
+        draw::draw_rect_fill(w.x(), w.y(), w.w(), w.h(), PAPER);
         let history = history.borrow();
         let rpm_max = history.rpm_max(ch);
         let text_size = UI_TEXT_SIZE.get().clamp(11, 14);
