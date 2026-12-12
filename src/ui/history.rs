@@ -14,6 +14,17 @@ struct HistoryPoint {
     sample: Option<Sample>,
     events: Vec<String>,
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Scale {
+    low: f64,
+    high: f64,
+}
+impl Scale {
+    fn y(self, value: f64, top: i32, height: i32) -> i32 {
+        let fraction = (value - self.low) / (self.high - self.low);
+        top + height - (fraction * f64::from(height)).round() as i32
+    }
+}
 impl History {
     pub fn new(capacity: usize) -> Self {
         Self {
@@ -47,15 +58,21 @@ impl History {
                 ))
             })
     }
-    fn rpm_max(&self, ch: usize) -> u32 {
-        self.points
-            .iter()
-            .filter_map(|s| s.sample.as_ref()?.channels.get(ch)?.rpm)
-            .max()
-            .unwrap_or(0)
-            .div_ceil(1000)
-            .max(6)
-            * 1000
+    fn scale(&self, ch: usize, metric: usize) -> Option<Scale> {
+        let mut values = self.metric_points(ch, metric).map(|(_, v)| v);
+        let first = values.next()?;
+        let (min, max) = values.fold((first, first), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        // Leave room on both sides. Offset narrow ranges so steady traces don't all coincide.
+        let (step, below, above, ceiling) = match metric {
+            0 => (2., 6., 2., 125.),
+            1 => (100., 200., 200., f64::INFINITY),
+            _ => (5., 5., 15., 100.),
+        };
+        let pad = (max - min) * 0.1;
+        Some(Scale {
+            low: (((min - pad.max(below)) / step).floor() * step).max(0.),
+            high: (((max + pad.max(above)) / step).ceil() * step).min(ceiling),
+        })
     }
     fn sample_count(&self, ch: usize) -> usize {
         self.metric_points(ch, 0).count()
@@ -124,7 +141,6 @@ pub(super) fn chart(channel: Rc<Cell<usize>>, history: Rc<RefCell<History>>) -> 
         draw::push_clip(w.x(), w.y(), w.w(), w.h());
         draw::draw_rect_fill(w.x(), w.y(), w.w(), w.h(), PAPER);
         let history = history.borrow();
-        let rpm_max = history.rpm_max(ch);
         let text_size = UI_TEXT_SIZE.get().clamp(11, 14);
         draw::set_font(Font::Helvetica, text_size);
         let latest = history
@@ -133,15 +149,16 @@ pub(super) fn chart(channel: Rc<Cell<usize>>, history: Rc<RefCell<History>>) -> 
             .and_then(|s| s.sample.as_ref())
             .and_then(|s| s.channels.get(ch));
         let metrics = [
-            (0, TEMP, 125.0, "°C"),
-            (1, RPM, rpm_max as f64, " RPM"),
-            (2, DUTY, 100.0, "%"),
-        ];
+            (0, TEMP, "温度", "°C"),
+            (1, RPM, "转速", "RPM"),
+            (2, DUTY, "实际占空比", "%"),
+        ]
+        .map(|(id, color, name, unit)| (id, color, name, unit, history.scale(ch, id)));
         let labels: Vec<_> = metrics
             .iter()
-            .filter_map(|&(metric, color, max, unit)| {
+            .filter_map(|&(metric, color, _, unit, scale)| {
                 let value = value(latest?, metric)?;
-                Some((color, max, value, format!("{value:.0}{unit}")))
+                Some((color, scale?, value, format!("{value:.0} {unit}")))
             })
             .collect();
         let label_width = labels
@@ -160,12 +177,11 @@ pub(super) fn chart(channel: Rc<Cell<usize>>, history: Rc<RefCell<History>>) -> 
             return;
         }
         draw::set_font(Font::Helvetica, (text_size - 1).max(11));
-        let legend_items = [
-            (TEMP, "温度 0–125 °C".to_string()),
-            (RPM, format!("转速 0–{rpm_max} RPM")),
-            (DUTY, "实际占空比 0–100 %".to_string()),
-        ];
-        for (index, (color, text)) in legend_items.into_iter().enumerate() {
+        for (index, color, name, unit, scale) in metrics {
+            let text = match scale {
+                Some(Scale { low, high }) => format!("{name} {low}–{high} {unit}"),
+                None => format!("{name} — {unit}"),
+            };
             let text_w = draw::measure(&text, false).0;
             let item_width = 15 + text_w;
             let legend_x = left + (legend_width - item_width) * index as i32 / 2;
@@ -208,14 +224,13 @@ pub(super) fn chart(channel: Rc<Cell<usize>>, history: Rc<RefCell<History>>) -> 
             Align::Right | Align::Inside,
         );
         draw::push_clip(left, top, width + 1, height + 1);
-        let plot_y =
-            |value: f64, max: f64| top + height - (value / max * height as f64).round() as i32;
-        for (metric, color, max, _) in metrics {
+        for (metric, color, _, _, scale) in metrics {
+            let Some(scale) = scale else { continue };
             draw::set_draw_color(color);
             let mut previous: Option<(usize, i32, i32)> = None;
             for (index, value) in history.metric_points(ch, metric) {
                 let x = point_x(index, history.points.len(), history.capacity, left, width);
-                let y = plot_y(value, max);
+                let y = scale.y(value, top, height);
                 if let Some((previous_index, px, py)) = previous
                     && index == previous_index + 1
                 {
@@ -237,8 +252,8 @@ pub(super) fn chart(channel: Rc<Cell<usize>>, history: Rc<RefCell<History>>) -> 
         let max_y = (top + height - half_h).max(min_y);
         let mut labels: Vec<_> = labels
             .into_iter()
-            .map(|(color, max, value, text)| {
-                let y = plot_y(value, max);
+            .map(|(color, scale, value, text)| {
+                let y = scale.y(value, top, height);
                 (color, text, y, y.clamp(min_y, max_y))
             })
             .collect();
@@ -305,9 +320,9 @@ pub(super) fn chart(channel: Rc<Cell<usize>>, history: Rc<RefCell<History>>) -> 
                 draw::draw_line(left, my, left + width, my);
                 draw::set_line_style(draw::LineStyle::Solid, 0);
                 if let Some(reading) = reading {
-                    for (metric, color, max, _) in metrics {
-                        if let Some(value) = value(reading, metric) {
-                            let y = plot_y(value, max);
+                    for (metric, color, _, _, scale) in metrics {
+                        if let (Some(scale), Some(value)) = (scale, value(reading, metric)) {
+                            let y = scale.y(value, top, height);
                             if (top..=top + height).contains(&y) {
                                 draw::set_draw_color(color);
                                 draw::draw_pie(x - 3, y - 3, 6, 6, 0., 360.);
@@ -363,6 +378,48 @@ fn value(r: &Reading, metric: usize) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scales_follow_the_visible_channel_and_release_old_extremes() {
+        let mut history = History::new(3);
+        let sample = |rpm| {
+            Some(Sample {
+                at: Instant::now(),
+                channels: vec![
+                    Reading {
+                        temperature: 62,
+                        duty: 40,
+                        rpm,
+                    },
+                    Reading {
+                        temperature: 125,
+                        duty: 100,
+                        rpm: Some(0),
+                    },
+                ],
+            })
+        };
+        history.push(sample(None));
+        assert_eq!(history.scale(0, 1), None);
+        history.push(sample(Some(7200)));
+        history.push(sample(Some(3170)));
+        let wide = history.scale(0, 1).unwrap();
+        assert!(wide.low > 0. && wide.low < 3170. && wide.high > 7200.);
+        history.push(None);
+        history.push(sample(Some(3230)));
+        let narrow = history.scale(0, 1).unwrap();
+        assert!(narrow.low > wide.low && narrow.high < wide.high);
+        assert!(narrow.low <= 3170. && narrow.high >= 3230.);
+        assert_eq!(narrow.y(narrow.high, 25, 100), 25);
+        assert_eq!(narrow.y(narrow.low, 25, 100), 125);
+        assert_eq!(history.scale(1, 1).unwrap().low, 0.);
+        for (metric, limit) in [(0, 125.), (2, 100.)] {
+            let normal = history.scale(0, metric).unwrap();
+            let capped = history.scale(1, metric).unwrap();
+            assert!(normal.low > 0. && normal.low < normal.high && normal.high < limit);
+            assert!(capped.low < capped.high && capped.high == limit);
+        }
+    }
     #[test]
     fn hover_selects_nearest_sample_without_filling_missing_history() {
         assert_eq!(sample_index(910, 5, 10, 10, 900), Some(4));
