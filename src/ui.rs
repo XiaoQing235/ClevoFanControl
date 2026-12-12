@@ -218,7 +218,7 @@ impl Editor {
         (lo, hi)
     }
     fn delete_selected(&mut self, ch: usize) -> bool {
-        if self.curve(ch).len() <= 2 {
+        if self.curve(ch).len() <= 1 {
             return false;
         }
         let i = self.selection[ch];
@@ -1475,7 +1475,7 @@ pub fn run(
     Frame::default();
     let add = button("添加", Action::Node(1), tx);
     node_bar.fixed(&add, 58);
-    let delete = button("删除", Action::Node(-1), tx);
+    let mut delete = button("删除", Action::Node(-1), tx);
     node_bar.fixed(&delete, 58);
     let reset = button("重置曲线", Action::Node(0), tx);
     node_bar.fixed(&reset, 90);
@@ -2373,8 +2373,13 @@ pub fn run(
             let ch = channel.get();
             let i = e.selection[ch];
             let p = &e.curve(ch)[i];
-            let current = (ch, i, p.temperature, p.duty);
+            let current = (ch, i, p.temperature, p.duty, e.curve(ch).len());
             if last_node != Some(current) {
+                if e.curve(ch).len() == 1 {
+                    delete.deactivate();
+                } else {
+                    delete.activate();
+                }
                 numbers[0].set_value((i + 1) as f64);
                 numbers[1].set_value(p.temperature as f64);
                 numbers[2].set_value(p.duty as f64);
@@ -2619,6 +2624,26 @@ fn preset_manager(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_down_to_one_node_preserves_the_last_point() {
+        let mut editor = Editor {
+            draft: ControlConfig::default(),
+            selection: [0; 2],
+            temps: [None; 2],
+            dirty: false,
+            target: None,
+        };
+        for ch in 0..2 {
+            while editor.curve(ch).len() > 1 {
+                editor.selection[ch] = editor.curve(ch).len() - 1;
+                assert!(editor.delete_selected(ch));
+            }
+            assert_eq!(editor.selection[ch], 0);
+            assert_eq!(editor.temperature_bounds(ch), (30, 100));
+            assert!(!editor.delete_selected(ch));
+        }
+    }
 
     #[test]
     fn curve_hit_chooses_the_nearest_node_and_preserves_its_value() {

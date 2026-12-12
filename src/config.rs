@@ -62,12 +62,12 @@ impl ControlConfig {
     }
 }
 pub fn validate_curve(p: &[Point]) -> Result<()> {
-    if !(2..=16).contains(&p.len())
+    if !(1..=16).contains(&p.len())
         || p.iter()
             .any(|p| !(30..=100).contains(&p.temperature) || !(0..=100).contains(&p.duty))
         || p.windows(2).any(|p| p[0].temperature >= p[1].temperature)
     {
-        return Err("曲线需要 2–16 个点；温度 30–100°C 严格递增，占空比 0–100%".into());
+        return Err("曲线需要 1–16 个点，温度 30–100°C 严格递增，占空比 0–100%".into());
     }
     Ok(())
 }

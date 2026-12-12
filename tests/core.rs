@@ -16,6 +16,31 @@ fn curve() -> Vec<Point> {
     ]
 }
 #[test]
+fn single_node_round_trips_and_holds_a_constant_target() {
+    let mut settings = Settings::default();
+    settings.global.cpu_curve = vec![Point {
+        temperature: 70,
+        duty: 61,
+    }];
+    let mut restored: Settings =
+        serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+    restored.validate().unwrap();
+    assert!(validate_curve(&[]).is_err());
+    for linear in [false, true] {
+        restored.global.linear = linear;
+        let mut state = ChannelState::default();
+        state.evaluate(&restored.global.gpu_curve, 100, &restored.global);
+        for temp in [25, 70, 99, 40] {
+            assert_eq!(
+                state.evaluate(&restored.global.cpu_curve, temp, &restored.global),
+                61
+            );
+            assert_eq!(state.level, 0);
+        }
+    }
+}
+
+#[test]
 fn initial_test_curve_is_flat_40() {
     let s = Settings::default();
     for c in [&s.global.cpu_curve, &s.global.gpu_curve] {
