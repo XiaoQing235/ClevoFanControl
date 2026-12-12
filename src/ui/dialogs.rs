@@ -358,6 +358,26 @@ pub(super) fn verify_dialog_contract() {
     );
     let group = dialog.window.as_group().unwrap();
     assert!(find_button(&group, "复制全部信息").is_some());
+    for (tab, content) in [
+        ("项目与开发者", "GitHub 仓库  ↗"),
+        ("环境信息", "系统构建"),
+        ("使用提示", "单节点曲线"),
+        ("运行概览", "风扇快照"),
+    ] {
+        find_button(&group, tab).unwrap().do_callback();
+        let item = find_button(&group, content).unwrap();
+        if tab == "项目与开发者" {
+            assert_eq!(
+                item.tooltip().as_deref(),
+                Some("https://github.com/XiaoQing235/ClevoFanControl")
+            );
+        }
+        let mut parent = item.parent().unwrap();
+        while parent.as_widget_ptr() != group.as_widget_ptr() {
+            assert!(parent.visible());
+            parent = parent.parent().unwrap();
+        }
+    }
     let close = find_button(&group, "关闭").unwrap();
     assert!(close.y() + close.h() <= dialog.window.h());
     assert!(close.x() + close.w() <= dialog.window.w());

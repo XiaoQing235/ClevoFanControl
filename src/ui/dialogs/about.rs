@@ -122,6 +122,173 @@ fn fan_table(snapshot: Option<&Snapshot>, size: i32, report: &mut String) -> Fle
     table
 }
 
+mod environment;
+
+fn tab(title: &str, size: i32, selected: Rc<Cell<usize>>, index: usize) -> Button {
+    let mut button = Button::default().with_label(title);
+    button.set_frame(FrameType::NoBox);
+    button.set_label_type(LabelType::None);
+    let hover = track_hover(&mut button, true);
+    button.draw(move |b| {
+        let active = selected.get() == index;
+        let (x, y, w, h) = (b.x(), b.y(), b.w(), b.h());
+        draw::draw_rect_fill(x, y, w, h, if hover.get() { BTN_SURFACE } else { SURFACE });
+        draw::set_font(
+            if active {
+                Font::HelveticaBold
+            } else {
+                Font::Helvetica
+            },
+            size,
+        );
+        draw::set_draw_color(if active { CURVE } else { INK });
+        draw::draw_text2(&b.label(), x, y, w, h, Align::Center | Align::Inside);
+        if active {
+            draw::draw_rect_fill(x + 12, y + h - 3, w - 24, 3, CURVE);
+        }
+        if b.has_focus() {
+            draw_focus_ring(x, y, w, h);
+        }
+    });
+    button
+}
+
+fn link(title: &str, url: String, size: i32) -> Button {
+    let mut b = Button::default().with_label(&format!("{title}  ↗"));
+    b.set_tooltip(&url);
+    b.set_frame(FrameType::FlatBox);
+    b.set_color(PAPER);
+    b.set_label_size(size);
+    b.set_label_color(CURVE);
+    b.set_align(Align::Left | Align::Inside | Align::Clip);
+    b.handle(|b, event| {
+        match event {
+            Event::Enter => b.set_color(SURFACE),
+            Event::Leave => b.set_color(PAPER),
+            _ => {}
+        }
+        false
+    });
+    b.set_callback(move |_| {
+        if fltk::utils::open_uri(&url).is_err() {
+            dialog::alert_default(&format!("无法打开浏览器。\n{url}"));
+        }
+    });
+    b
+}
+
+fn project_page(size: i32) {
+    let mut page = Flex::default_fill().column();
+    page.set_margins(22, 12, 22, 12);
+    page.set_pad(3);
+    let repo = "https://github.com/XiaoQing235/ClevoFanControl";
+    let mut author = Flex::default().row();
+    let caption = cell("开发者", size, MUTED, false);
+    author.fixed(&caption, 82);
+    link("XiaoQing235", "https://github.com/XiaoQing235".into(), size);
+    cell("本项目由 AI 协助开发", size - 1, MUTED, false);
+    author.end();
+    page.fixed(&author, 34);
+    divider(&mut page);
+    for (heading, links) in [
+        (
+            "项目与支持",
+            [
+                ("GitHub 仓库", repo.to_owned()),
+                ("使用文档", format!("{repo}#readme")),
+                ("版本发布", format!("{repo}/releases")),
+                ("问题反馈", format!("{repo}/issues")),
+            ],
+        ),
+        (
+            "许可与贡献",
+            [
+                ("Apache-2.0", format!("{repo}/blob/main/LICENSE")),
+                (
+                    "第三方声明",
+                    format!("{repo}/blob/main/THIRD_PARTY_NOTICES.md"),
+                ),
+                ("贡献者", format!("{repo}/graphs/contributors")),
+                ("提交记录", format!("{repo}/commits/main/")),
+            ],
+        ),
+        (
+            "技术与致谢",
+            [
+                ("Rust", "https://www.rust-lang.org/".into()),
+                ("FLTK", "https://www.fltk.org/".into()),
+                ("fltk-rs", "https://github.com/fltk-rs/fltk-rs".into()),
+                (
+                    "myfancontrol",
+                    "https://github.com/wangsihan158/myfancontrol".into(),
+                ),
+            ],
+        ),
+    ] {
+        let heading = cell(heading, size + 1, INK, true);
+        page.fixed(&heading, 30);
+        let row = Flex::default().row();
+        for (name, url) in links {
+            link(name, url, size);
+        }
+        row.end();
+    }
+    page.end();
+}
+
+fn environment_page(size: i32, report: &mut String) {
+    let mut page = Flex::default_fill().column();
+    page.set_margins(22, 12, 22, 12);
+    page.set_pad(4);
+    let heading = cell("本机环境", size + 1, INK, true);
+    page.fixed(&heading, 28);
+    report.push_str("\n\n本机环境");
+    for (name, value) in environment::rows() {
+        diagnostics_row(&mut page, name, &value, size, INK);
+        report.push_str(&format!("\n{name}\t{value}"));
+    }
+    divider(&mut page);
+    let note = cell(
+        "环境信息仅在本机读取。分享诊断信息前，请检查其中的文件路径和设备信息。",
+        size - 1,
+        MUTED,
+        false,
+    );
+    page.fixed(&note, 28);
+    Frame::default();
+    page.end();
+}
+
+fn tips_page(size: i32) {
+    let mut page = Flex::default_fill().column();
+    page.set_margins(22, 12, 22, 12);
+    page.set_pad(2);
+    for (title, detail) in [
+        (
+            "单节点曲线",
+            "只有一个节点时，目标占空比固定。温度升高时，目标值也不会随之提高。",
+        ),
+        (
+            "软件接管与草稿",
+            "接管开关立即生效。未保存的曲线和设置仍是草稿，运行预设以标题栏为准。",
+        ),
+        (
+            "强制冷却",
+            "临时以 95% 占空比运行，所有通道温度都低于阈值后结束。",
+        ),
+        (
+            "后台运行",
+            "关闭到托盘后仍会调速。正常退出会尝试交还固件控制，强制结束进程可能无法恢复。",
+        ),
+    ] {
+        let title = cell(title, size + 1, INK, true);
+        page.fixed(&title, 26);
+        let mut detail = cell(detail, size.min(15), MUTED, false);
+        detail.set_align(Align::Left | Align::Top | Align::Inside | Align::Wrap | Align::Clip);
+    }
+    page.end();
+}
+
 pub(super) fn view(snapshot: Option<&Snapshot>, settings: &Settings, path: &Path) -> DialogView {
     let (_, _, screen_w, screen_h) = app::screen_work_area(0);
     let size = UI_TEXT_SIZE.get().clamp(11, 16);
@@ -151,7 +318,7 @@ pub(super) fn view(snapshot: Option<&Snapshot>, settings: &Settings, path: &Path
         None => (hardware, None),
     };
     let width = (760 + (size - 13).max(0) * 24).min(screen_w - 40);
-    let preferred = 530 + (digest.is_some() as i32 + error.is_some() as i32) * 36;
+    let preferred = 572 + (digest.is_some() as i32 + error.is_some() as i32) * 36;
     let height = preferred.min(screen_h - 64);
     let compact = height < preferred;
     let mut window = Window::default()
@@ -196,9 +363,21 @@ pub(super) fn view(snapshot: Option<&Snapshot>, settings: &Settings, path: &Path
     header.fixed(&state, 138);
     header.end();
     root.fixed(&header, if compact { 74 } else { 98 });
+    let mut tabs = Flex::default().row();
+    tabs.set_frame(FrameType::FlatBox);
+    tabs.set_color(SURFACE);
+    tabs.set_pad(0);
+    let selected = Rc::new(Cell::new(0));
+    let mut buttons = ["运行概览", "项目与开发者", "环境信息", "使用提示"]
+        .map(|name| tab(name, size, selected.clone(), tabs.children() as usize));
+    tabs.end();
+    root.fixed(&tabs, 42);
     divider(&mut root);
 
-    let mut body = Flex::default().column();
+    let mut pages = fltk::group::Wizard::default().with_size(width, height - 200);
+    pages.set_frame(FrameType::FlatBox);
+    pages.set_color(PAPER);
+    let mut body = Flex::default_fill().column();
     let margin = if compact { 6 } else { 22 };
     body.set_margins(22, margin, 22, margin);
     body.set_pad(if compact { 0 } else { 4 });
@@ -241,13 +420,30 @@ pub(super) fn view(snapshot: Option<&Snapshot>, settings: &Settings, path: &Path
     report.push_str(&format!("\n硬件连接\n{hardware}\n\n配置文件\n{config}"));
     Frame::default();
     body.end();
+    project_page(size);
+    environment_page(size, &mut report);
+    tips_page(size);
+    pages.end();
+    pages.set_current_widget(&body);
+    for (index, button) in buttons.iter_mut().enumerate() {
+        let mut pages = pages.clone();
+        let mut tabs = tabs.clone();
+        let selected = selected.clone();
+        button.set_callback(move |b| {
+            let _ = b.take_focus();
+            let page = pages.child(index as i32).unwrap();
+            pages.set_current_widget(&page);
+            selected.set(index);
+            tabs.redraw();
+        });
+    }
     divider(&mut root);
     let mut footer = Flex::default().row();
     footer.set_margins(22, 12, 22, 12);
     let mut copy = Button::default().with_label("复制全部信息");
     style_button(&mut copy, false);
     copy.set_label_size(size);
-    copy.set_tooltip("包含完整硬件路径和配置文件路径");
+    copy.set_tooltip("包含运行快照、完整硬件与配置路径、本机环境信息");
     copy.set_callback(move |b| {
         app::copy(&report);
         b.set_label("已复制");
