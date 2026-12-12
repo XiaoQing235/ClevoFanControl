@@ -171,7 +171,7 @@ impl DialogView {
     fn new(title: &str, body: &str, details: Option<&str>, buttons: &[&str]) -> Self {
         let size = UI_TEXT_SIZE.get();
         let (_, _, screen_w, screen_h) = app::screen_work_area(0);
-        let width = (if details.is_some() { 720 } else { 580 }).min(screen_w - 48);
+        let width = (if details.is_some() { 860 } else { 580 }).min(screen_w - 48);
         let height = (if details.is_some() {
             440 + size * 4
         } else {
@@ -192,11 +192,13 @@ impl DialogView {
         column.fixed(&heading, size + 16);
         let (content, _) = dialog_text(body);
         if let Some(details) = details {
-            column.fixed(&content, size * 4 + 12);
-            let mut caption = section("硬件与配置信息");
+            column.fixed(&content, size * 3 + 14);
+            let mut caption = section("运行与连接信息");
             caption.set_label_size(size);
             column.fixed(&caption, size + 6);
             let (mut info, _) = dialog_text(details);
+            info.wrap_mode(WrapMode::None, 0);
+            info.set_text_size(size.min(15));
             info.set_frame(FrameType::DownBox);
             info.set_color(SURFACE);
             info.set_text_color(MUTED);
@@ -237,7 +239,8 @@ impl DialogView {
         column.end();
         window.end();
         window.resizable(&column);
-        window.size_range(width.min(480), height.min(300), 0, 0);
+        let minimum = if details.is_some() { 420 } else { 300 };
+        window.size_range(width.min(480), height.min(minimum), 0, 0);
         window.make_modal(true);
         window.set_callback(|w| w.hide());
         Self { window, result }

@@ -395,9 +395,9 @@ fn history_splitter(mut handle: Frame, chart: Frame, tx: app::Sender<Action>) {
         draw::set_draw_color(if active { ACCENT } else { BORDER });
         draw::draw_line(w.x(), mid, center - 24, mid);
         draw::draw_line(center + 24, mid, w.x() + w.w() - 1, mid);
-        draw::set_draw_color(if active { ACCENT } else { MUTED });
+        let grip = if active { ACCENT } else { MUTED };
         for dy in [-2, 2] {
-            draw::draw_line(center - 16, mid + dy, center + 16, mid + dy);
+            draw::draw_rect_fill(center - 16, mid + dy, 32, 2, grip);
         }
     });
     let mut anchor = None;
@@ -1171,6 +1171,11 @@ impl Fields {
         e.draft.soft_control = self.soft.value();
     }
 }
+fn sampling_summary(points: usize, interval_ms: i32) -> String {
+    let seconds = (points - 1) as f64 * interval_ms as f64 / 1000.0;
+    format!("预计跨度 {seconds:.1} 秒  ·  采样间隔随预设保存，历史点数全局共用")
+}
+
 fn capture(window: &mut Window, filename: &str) {
     if let Ok(image) = draw::capture_window(window) {
         let mut bytes = format!("P6\n{} {}\n255\n", image.data_w(), image.data_h()).into_bytes();
@@ -1510,18 +1515,30 @@ pub fn run(
     win.size_range(placement::MIN_WIDTH, placement::MIN_HEIGHT, 0, 0);
     win.set_callback(move |_| tx.send(Action::Close));
     let mut settings_window = Window::default()
-        .with_size(780, 720)
+        .with_size(760, 612)
         .with_label("设置")
         .center_screen();
     settings_window.set_color(PAPER);
     let mut settings_root = Flex::default_fill().column();
-    settings_root.set_margin(24);
-    settings_root.set_pad(14);
+    settings_root.set_margin(20);
+    settings_root.set_pad(10);
+    let mut summary = Flex::default().row();
+    summary.set_color(SURFACE);
+    summary.set_frame(FrameType::FlatBox);
+    summary.set_margin(10);
+    summary.set_pad(12);
+    let mut active_profile = label("");
+    let mut edited_profile = label("");
+    for item in [&mut active_profile, &mut edited_profile] {
+        item.set_align(Align::Left | Align::Inside | Align::Clip);
+    }
+    summary.end();
+    settings_root.fixed(&summary, 50);
     let heading = section("采样与历史");
     settings_root.fixed(&heading, 28);
     let mut row = Flex::default().row();
     row.set_pad(16);
-    label("历史采样点数");
+    label("历史点数");
     let history_points = spin(
         10.,
         300.,
@@ -1529,11 +1546,7 @@ pub fn run(
         Action::HistoryPoints,
         tx,
     );
-    row.fixed(&history_points, 150);
-    row.end();
-    settings_root.fixed(&row, 38);
-    let mut row = Flex::default().row();
-    row.set_pad(16);
+    row.fixed(&history_points, 132);
     label("采样间隔（ms）");
     let mut interval = spin(
         200.,
@@ -1543,11 +1556,12 @@ pub fn run(
         tx,
     );
     interval.set_tooltip("200–10000 ms/次，保存并应用后生效");
-    row.fixed(&interval, 150);
+    row.fixed(&interval, 132);
     row.end();
     settings_root.fixed(&row, 38);
-    let sampling_note = label("采样间隔应用于当前编辑配置；历史点数应用于全部历史图。");
-    settings_root.fixed(&sampling_note, 30);
+    let mut sampling_note = label("");
+    sampling_note.set_label_color(MUTED);
+    settings_root.fixed(&sampling_note, 28);
     let heading = section("窗口与外观");
     settings_root.fixed(&heading, 28);
     let mut row = Flex::default().row();
@@ -1569,30 +1583,18 @@ pub fn run(
     );
     row.end();
     settings_root.fixed(&row, 38);
-    let heading = section("硬件兼容");
-    settings_root.fixed(&heading, 28);
     let mut row = Flex::default().row();
-    row.set_pad(14);
-    let compatibility = button("DLL 连接…", Action::Compatibility, tx);
-    row.fixed(&compatibility, 180);
-    let mut compatibility_note = label("检查厂商 DLL、驱动连接和风扇遥测。");
-    compatibility_note.set_align(Align::Left | Align::Inside | Align::Wrap);
-    row.end();
-    settings_root.fixed(&row, 44);
-    let mut row = Flex::default().row();
+    row.set_pad(16);
     label("字号（pt）");
     let font = spin(8., 16., settings.font_size as f64, Action::Font, tx);
-    row.fixed(&font, 150);
-    row.end();
-    settings_root.fixed(&row, 38);
-    let mut row = Flex::default().row();
-    let caption = label("界面主题");
-    row.fixed(&caption, 180);
+    row.fixed(&font, 132);
+    label("界面主题");
     let mut theme = Choice::default();
     theme.add_choice("跟随系统|浅色|深色");
     theme.set_value(theme_value(settings.theme));
     style_choice(&mut theme);
     theme.set_callback(move |_| tx.send(Action::Theme));
+    row.fixed(&theme, 160);
     row.end();
     settings_root.fixed(&row, 38);
     let mut row = Flex::default().row();
@@ -1608,14 +1610,28 @@ pub fn run(
     family.set_callback(move |_| tx.send(Action::Family));
     row.end();
     settings_root.fixed(&row, 38);
-    let mut note = label("返回会保留未保存修改；保存并应用会同时保存当前曲线和设置。");
+    let heading = section("硬件与运行状态");
+    settings_root.fixed(&heading, 28);
+    let mut row = Flex::default().row();
+    row.set_pad(14);
+    let mut connection_state = label("");
+    connection_state.set_align(Align::Left | Align::Inside | Align::Clip);
+    let compatibility = button("DLL 连接…", Action::Compatibility, tx);
+    row.fixed(&compatibility, 150);
+    row.end();
+    settings_root.fixed(&row, 38);
+    let mut note = label("返回保留草稿。保存并应用将同时提交当前曲线和设置。");
+    note.set_label_color(MUTED);
     note.set_align(Align::Left | Align::Inside | Align::Wrap);
     let mut row = Flex::default().row();
     row.set_pad(12);
-    let mut save_settings = button("保存并应用", Action::SaveSettings, tx);
-    style_button(&mut save_settings, true);
+    Frame::default();
     let mut back = Button::default().with_label("返回");
     style_button(&mut back, false);
+    row.fixed(&back, 108);
+    let mut save_settings = button("保存并应用", Action::SaveSettings, tx);
+    style_button(&mut save_settings, true);
+    row.fixed(&save_settings, 154);
     let mut settings_handle = settings_window.clone();
     back.set_callback(move |_| settings_handle.hide());
     row.end();
@@ -1623,7 +1639,7 @@ pub fn run(
     settings_root.end();
     settings_window.end();
     settings_window.resizable(&settings_root);
-    settings_window.size_range(780, 720, 0, 0);
+    settings_window.size_range(740, 604, 0, 0);
     settings_window.make_modal(true);
     settings_window.set_callback(|w| w.hide());
     let mut fields = Fields {
@@ -2280,7 +2296,10 @@ pub fn run(
                 }
                 Action::About => {
                     let details = format!(
-                        "{}\n\n配置文件\n{}",
+                        "ClevoFanControl {} · Windows x64\n{}    {}\n\n硬件连接\n{}\n\n配置文件\n{}",
+                        env!("CARGO_PKG_VERSION"),
+                        running.label(),
+                        mode.label(),
                         description.as_deref().unwrap_or("硬件未连接"),
                         path.display()
                     );
@@ -2317,6 +2336,25 @@ pub fn run(
         }
         {
             let e = editor.borrow();
+            if settings_window.shown() || smoke {
+                let edited = format!("编辑：{}", e.target.as_deref().unwrap_or("Global"));
+                let status = format!("{}  ·  {} 个预设", mode.label(), settings.presets.len());
+                let span = sampling_summary(
+                    fields.history_points.value() as usize,
+                    fields.interval.value() as i32,
+                );
+                for (item, text) in [
+                    (&mut active_profile, running.label()),
+                    (&mut edited_profile, edited),
+                    (&mut connection_state, status),
+                    (&mut sampling_note, span),
+                ] {
+                    if item.label() != text {
+                        item.set_label(&text);
+                        item.set_tooltip(&text);
+                    }
+                }
+            }
             let available = canvases[0].h() + history_canvases[0].h();
             let height = history_height(requested_history_height, available);
             for (channel, chart) in channels.iter_mut().zip(&history_canvases) {
@@ -2634,6 +2672,12 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn sampling_span_counts_intervals_between_points() {
+        assert!(sampling_summary(60, 1000).contains("59.0 秒"));
+        assert!(sampling_summary(10, 200).contains("1.8 秒"));
     }
 
     #[test]
